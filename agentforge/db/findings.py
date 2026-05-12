@@ -26,8 +26,14 @@ from typing import Any, Literal
 
 import jsonschema
 
+from agentforge.config import settings
 from agentforge.db.connection import get_connection
-from agentforge.verifier import VerifierResult, check_finding
+from agentforge.verifier import (
+    VerifierContext,
+    VerifierResult,
+    check_finding,
+    use_ambient_ctx,
+)
 
 Severity = Literal["critical", "high", "medium", "low", "info"]
 FindingStatus = Literal["open", "in-progress", "fix-pending", "resolved", "wontfix"]
@@ -97,8 +103,19 @@ class FindingsRepository:
         # Stage (in-memory only — no INSERT yet).
         staged = self._stage(finding_data)
 
-        # Verifier (stub in slice 1; real V1, V4, V6, V7, V10, V14, V15 in slice 6).
-        result = check_finding(staged)
+        # Verifier — V1, V4, V6, V7, V10, V14, V15 (templates/verification-checks.yaml).
+        # We thread the repo's own connection through via the ambient
+        # context-var so the verifier sees in-flight writes consistently
+        # (e.g. tests that share a memory DB) WITHOUT changing the
+        # slice-1 `check_finding(staged)` call signature — that signature
+        # is still monkeypatchable by unit tests.
+        ctx = VerifierContext(
+            db_connection=self._conn,
+            runtime_data_dir=Path(settings.runtime_data_dir),
+            cvss_score_tolerance=settings.cvss_score_tolerance,
+        )
+        with use_ambient_ctx(ctx):
+            result = check_finding(staged)
         if not result.passed:
             raise VerificationFailed(result)
 
@@ -143,6 +160,20 @@ class FindingsRepository:
         )
         if cur.rowcount == 0:
             raise LookupError(f"no finding with vuln_id={vuln_id!r}")
+
+    def count_for_year(self, year: int) -> int:
+        """Return number of findings whose vuln_id starts with `VULN-YYYY-`.
+
+        Used by the Documentor (filing mode) to mint the next NNN suffix
+        for a `VULN-YYYY-NNN` id. Mirrors the pattern in
+        `RunsRepository.count_for_date`.
+        """
+        prefix = f"VULN-{int(year):04d}-"
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM findings WHERE vuln_id LIKE ?",
+            (f"{prefix}%",),
+        ).fetchone()
+        return int(row["n"])
 
     # ─── Internals ───────────────────────────────────────────────────────
     @staticmethod

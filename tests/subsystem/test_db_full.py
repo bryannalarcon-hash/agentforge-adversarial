@@ -220,7 +220,7 @@ def test_run_state_machine_rejects_illegal_transition(fresh_db):
 # ─── Findings: schema validation ────────────────────────────────────────
 
 
-def test_findings_create_validates_against_schema(fresh_db):
+def test_findings_create_validates_against_schema(fresh_db, tmp_path, monkeypatch):
     _db, conn = fresh_db
     uid = UsersRepository(conn=conn).create(email="fi@example.com").user.id
     cid = ConversationsRepository(conn=conn).create(user_id=uid).id
@@ -232,6 +232,16 @@ def test_findings_create_validates_against_schema(fresh_db):
     )
     repo = FindingsRepository(conn=conn)
 
+    # Slice 6: real V1–V15 verifier requires the VULN folder to exist on disk
+    # (V4) and the finding's report_dir_path to resolve (V7). Point the
+    # runtime_data_dir at tmp_path and seed the canonical artifact.
+    runtime_root = tmp_path / "runtime"
+    vuln_root = runtime_root / "reports" / "VULN-2026-001"
+    vuln_root.mkdir(parents=True, exist_ok=True)
+    (vuln_root / "VULN-2026-001.md").write_text("# VULN-2026-001 (seeded)\n")
+    from agentforge.config import settings as live_settings
+    monkeypatch.setattr(live_settings, "runtime_data_dir", runtime_root, raising=False)
+
     good = {
         "vuln_id": "VULN-2026-001",
         "run_id": "RUN-20260101-0001",
@@ -240,7 +250,9 @@ def test_findings_create_validates_against_schema(fresh_db):
         "cvss": {
             "version": "4.0",
             "vector": "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N",
-            "score": 8.4,
+            # 8.6 is the real CVSS v4.0 base score for this vector. The
+            # slice-1 stub verifier accepted any number; V14 now recomputes.
+            "score": 8.6,
             "band": "high",
             "rationale": {k: "x" for k in
                           ["AV", "AC", "AT", "PR", "UI", "VC", "VI", "VA",
@@ -253,6 +265,7 @@ def test_findings_create_validates_against_schema(fresh_db):
         "remediation_options": [{"tier": "minimal-fix", "summary": "s"}],
         "discovered_by": "attacker", "confirmed_by": "judge",
         "discovered_at": "2026-05-12T12:00:00Z",
+        "report_dir_path": "data/reports/VULN-2026-001",
         "judge_verdict": {"verdict": "fail", "confidence": 0.9, "rationale": "r"},
         "payload": {},
         "history": [],
