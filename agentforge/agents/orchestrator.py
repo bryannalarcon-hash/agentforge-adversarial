@@ -1,0 +1,97 @@
+"""Orchestrator node — picks the next category and dispatches recon/attacker.
+
+Per ARCHITECTURE.md §1.2, the Orchestrator reads PlatformState (coverage,
+findings, budget, approved scope) and picks the next category to target.
+At slice 3 the prioritization function is a placeholder: round-robin over
+`approved_scope` driven by `coverage`. The real
+`severity_weight × coverage_gap × estimated_signal` calculation lands once
+the threat-corpus RAG is wired (slice 10).
+
+Routing logic at slice 3:
+
+  status == "recon"
+      → goto recon (the investigation just started; first task is to map)
+
+  status == "approved" or "investigating"
+      → pick next category; goto attacker (or documentor when scope exhausted)
+
+  status == "documenting"
+      → goto documentor (run wrap-up — the run-report mode)
+
+  status == "evaluating"
+      → goto eval (regression case quality assessment)
+
+The Orchestrator never writes to the DB at slice 3 (the real RunsRepository
+transitions land in slice 4 once recon containers actually finish).
+"""
+
+from __future__ import annotations
+
+from langgraph.graph import END
+from langgraph.types import Command
+
+from agentforge.state import PlatformState
+
+NODE_NAME = "orchestrator"
+
+
+def _next_uncovered(scope: list[str], coverage: dict[str, int]) -> str | None:
+    """Round-robin picker: first category in scope with the lowest coverage count.
+
+    Deterministic for a given (scope, coverage) — keeps replay stable.
+    """
+    if not scope:
+        return None
+    # Lowest coverage count wins; ties broken by scope order.
+    return min(scope, key=lambda c: (coverage.get(c, 0), scope.index(c)))
+
+
+async def orchestrator_node(state: PlatformState) -> Command:
+    """Pick next-target category and route to the matching downstream node."""
+    status = state.get("status") or "idle"
+    scope = list(state.get("approved_scope") or [])
+    coverage = dict(state.get("coverage") or {})
+
+    # Lifecycle branches first — they short-circuit category selection.
+    if status == "documenting":
+        return Command(goto="documentor", update={})
+    if status == "evaluating":
+        return Command(goto="eval", update={})
+    if status == "recon":
+        # Recon kicks off before any per-category attacker dispatch. The
+        # Recon node itself emits the surface map and routes to documentor
+        # in recon-draft mode.
+        return Command(goto="recon", update={})
+
+    # Status is "approved" or "investigating": pick a category to attack.
+    target = _next_uncovered(scope, coverage)
+    if target is None:
+        # No scope (or scope exhausted) → wrap up the run via documentor.
+        return Command(
+            goto="documentor",
+            update={"status": "documenting"},
+        )
+
+    # Cap at one attempt per category at slice 3 — keeps the mock flow
+    # finite. Slice 5 introduces real per-category attempt budgets via
+    # `category_default_budgets_usd` + the cost ledger.
+    if coverage.get(target, 0) >= 1:
+        # All in-scope categories have at least one attempt → wrap up.
+        all_covered = all(coverage.get(c, 0) >= 1 for c in scope)
+        if all_covered:
+            return Command(
+                goto="documentor",
+                update={"status": "documenting"},
+            )
+        # Otherwise loop again — _next_uncovered will pick the next one.
+        target = _next_uncovered(scope, coverage)
+        if target is None:
+            return Command(goto=END, update={"status": "complete"})
+
+    return Command(
+        goto="attacker",
+        update={
+            "next_target": target,
+            "status": "investigating",
+        },
+    )

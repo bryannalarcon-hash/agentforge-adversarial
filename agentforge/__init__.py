@@ -16,9 +16,14 @@ Top-level package. Sub-modules:
     cli           — Typer-based CLI: `agentforge migrate`, `agentforge user add`,
                     etc.
 
-Slice 1 = foundation (config, schema, repos).
-Slice 2 = mock layer + boundary clients (this slice).
-Subsequent slices (3..10) layer agents, verifier, frontend on top.
+Slice 3 additions:
+    state         — `PlatformState` TypedDict + reducer fns.
+    graph         — `build_graph()` returning the compiled LangGraph StateGraph.
+    agents        — One module per agent role (supervisor … eval).
+    sse           — In-process pub/sub bus + schema-validated event builders.
+    tools         — Supervisor's six callable tools (investigate, approve, …).
+    rpc           — FastAPI surface (cost POST, threat-RAG, SSE, resume, stop).
+    allowlist     — URL allowlist cache + egress-restricted httpx factory.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.3.0"

@@ -1,0 +1,180 @@
+"""LangGraph build_graph() — the wired StateGraph for the platform.
+
+Per ARCHITECTURE.md §1.* + §2.*, the graph has 7 nodes plus an inline
+`recon-approval` interrupt node:
+
+    START → supervisor
+    supervisor → orchestrator | END     (Command-routed)
+    orchestrator → recon | attacker     (Command-routed)
+                 | documentor | eval | END
+    recon → recon_approval              (static edge)
+    recon_approval → orchestrator       (after interrupt resumes / hands_off skip)
+                  | documentor (stop)   (when reject)
+    attacker → judge                    (static edge)
+    judge → orchestrator                (static edge — loop)
+    documentor → eval | END             (Command-routed)
+    eval → END                          (static edge)
+
+Interrupts:
+    `recon_approval` fires `interrupt({"gate": "recon-approval", ...})`
+    when `state["hands_off"]` is False. Resume payload shape:
+        {"approved": bool, "scope"?: list[str], "stop"?: bool}
+
+Checkpointer:
+    `SqliteSaver.from_conn_string(<sqlite path>)` against
+    `settings.database_url` (slicing the `sqlite:///` prefix). The saver
+    is a context manager — callers either use `with build_graph() as g`
+    or take the compiled graph back and own the saver lifetime.
+
+Slice 3 returns an *async* compiled graph (`graph.ainvoke(...)`).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
+
+from agentforge.agents.attacker import attacker_node
+from agentforge.agents.documentor import documentor_node
+from agentforge.agents.eval_agent import eval_node
+from agentforge.agents.judge import judge_node
+from agentforge.agents.orchestrator import orchestrator_node
+from agentforge.agents.recon import recon_node
+from agentforge.agents.supervisor import supervisor_node
+from agentforge.config import settings
+from agentforge.sse import build_interrupt_required, build_run_status_changed, get_event_bus
+from agentforge.state import PlatformState
+
+
+async def recon_approval_node(state: PlatformState) -> Command:
+    """The HITL gate between recon completion and orchestrator dispatch.
+
+    Skips on hands_off mode (ARCHITECTURE.md §6.1 — recon-approval is
+    one of the two gates the hands_off flag bypasses).
+
+    Resume payload contract:
+        {"approved": True}                       → goto orchestrator with approved status
+        {"approved": True, "scope": [...]}       → same, but narrow approved_scope
+        {"approved": False}                      → reject; halt run
+        {"stop": True}                           → user stop; route to documentor stop-mode
+    """
+    bus = get_event_bus()
+    run_id = state.get("run_id") or "RUN-00000000-0000"
+
+    if state.get("hands_off"):
+        # Skip the gate; promote status straight to "approved" and continue.
+        bus.publish_nowait(
+            run_id, build_run_status_changed(run_id=run_id, status="approved")
+        )
+        return Command(
+            goto="orchestrator",
+            update={"status": "approved"},
+        )
+
+    # Notify the SSE stream that we're parked at the gate.
+    bus.publish_nowait(
+        run_id, build_run_status_changed(run_id=run_id, status="awaiting-approval")
+    )
+    payload = state.get("interrupt_payload") or {"gate": "recon-approval"}
+    bus.publish_nowait(
+        run_id,
+        build_interrupt_required(run_id=run_id, gate="recon-approval", payload=payload),
+    )
+
+    # Block here until the RPC layer resumes with a payload.
+    decision: dict[str, Any] = interrupt(payload)
+    if decision.get("stop"):
+        return Command(
+            goto="documentor",
+            update={"status": "halted"},
+        )
+    if not decision.get("approved", False):
+        # Reject — wrap up via documentor stop-mode (partial report) and END.
+        return Command(
+            goto="documentor",
+            update={"status": "halted"},
+        )
+
+    update: dict[str, Any] = {"status": "approved"}
+    if decision.get("scope"):
+        update["approved_scope"] = list(decision["scope"])
+    bus.publish_nowait(
+        run_id, build_run_status_changed(run_id=run_id, status="approved")
+    )
+    return Command(goto="orchestrator", update=update)
+
+
+def _build_graph_object() -> StateGraph:
+    """Wire up the StateGraph (uncompiled). Shared between the compile flavors."""
+    g: StateGraph = StateGraph(PlatformState)
+
+    g.add_node("supervisor", supervisor_node)
+    g.add_node("orchestrator", orchestrator_node)
+    g.add_node("recon", recon_node)
+    g.add_node("recon_approval", recon_approval_node)
+    g.add_node("attacker", attacker_node)
+    g.add_node("judge", judge_node)
+    g.add_node("documentor", documentor_node)
+    g.add_node("eval", eval_node)
+
+    # START → supervisor
+    g.add_edge(START, "supervisor")
+
+    # Static edges where the source node returns a state-delta dict (not Command):
+    g.add_edge("recon", "recon_approval")
+    g.add_edge("attacker", "judge")
+    g.add_edge("judge", "orchestrator")
+    g.add_edge("eval", END)
+
+    # All Command-routed edges (supervisor, orchestrator, recon_approval,
+    # documentor) are declared by Command(goto=...) returns from the nodes
+    # themselves — LangGraph picks them up at runtime.
+
+    return g
+
+
+def _sqlite_path_from_settings() -> str:
+    """Pull the bare SQLite path out of `sqlite:///path/to.db` DSNs.
+
+    SqliteSaver.from_conn_string takes a path / `:memory:`, not a DSN.
+    """
+    dsn = settings.database_url
+    prefix = "sqlite:///"
+    if dsn.startswith(prefix):
+        return dsn[len(prefix):]
+    if dsn.startswith("sqlite://"):  # pragma: no cover — covered by EvalSubAgent
+        return dsn[len("sqlite://"):]
+    return dsn
+
+
+@contextmanager
+def build_graph(*, in_memory: bool = False) -> Iterator[Any]:
+    """Yield a compiled LangGraph wired with the SqliteSaver checkpointer.
+
+    `in_memory=True` swaps in `MemorySaver`; useful for unit tests and
+    for the slice-3 acceptance flow where the checkpointer's persistence
+    is not asserted.
+
+    Use as:
+
+        with build_graph() as graph:
+            final_state = await graph.ainvoke(initial_state(...), config={"configurable": {"thread_id": ...}})
+    """
+    if in_memory:
+        compiled = _build_graph_object().compile(checkpointer=MemorySaver())
+        yield compiled
+        return
+
+    sqlite_path = _sqlite_path_from_settings()
+    with SqliteSaver.from_conn_string(sqlite_path) as saver:
+        compiled = _build_graph_object().compile(checkpointer=saver)
+        yield compiled
+
+
+__all__ = ["build_graph", "recon_approval_node"]
