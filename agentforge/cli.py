@@ -35,9 +35,16 @@ target_app = typer.Typer(name="target", help="Target-version registry (URL allow
                          no_args_is_help=True)
 config_app = typer.Typer(name="config", help="Inspect resolved configuration.",
                          no_args_is_help=True)
+eval_app = typer.Typer(name="eval", help="Regression-harness operations (slice 7).",
+                       no_args_is_help=True)
+# Slice 10 — threat-corpus refresh + query.
+from agentforge.threat_corpus import threat_app  # noqa: E402
+
 app.add_typer(user_app, name="user")
 app.add_typer(target_app, name="target")
 app.add_typer(config_app, name="config")
+app.add_typer(eval_app, name="eval")
+app.add_typer(threat_app, name="threat-corpus")
 
 console = Console()
 
@@ -171,6 +178,146 @@ def config_show_cmd() -> None:
             if v not in (None, "**********"):
                 redacted[k] = "**********"
     console.print_json(json.dumps(redacted, default=str))
+
+
+# ─── eval ────────────────────────────────────────────────────────────────
+
+
+@eval_app.command("freeze")
+def eval_freeze_cmd(
+    vuln_id: str = typer.Argument(..., help="VULN-YYYY-NNN to freeze a regression case for."),
+    target_version: Optional[str] = typer.Option(
+        None, "--target-version", "-t",
+        help="Override the target_version stored on the regression case row.",
+    ),
+    notes: Optional[str] = typer.Option(
+        None, "--notes", help="Free-text notes embedded into the YAML.",
+    ),
+    no_eligibility_check: bool = typer.Option(
+        False, "--no-eligibility-check",
+        help="Skip the 3-dry-replay quality check; force regression_eligible=true.",
+    ),
+) -> None:
+    """Render + persist an AT-*.yaml regression case for an existing VULN.
+
+    Idempotent: re-running for the same vuln_id rewrites the YAML and
+    leaves the regression_cases row in place.
+    """
+    # Lazy import — avoid pulling LangGraph / Anthropic SDK on `--help`.
+    from agentforge.db.connection import get_connection
+    from agentforge.db.findings import FindingsRepository
+    from agentforge.eval.case_writer import write_case_for_vuln
+    from agentforge.eval.quality import assess_case_quality
+
+    conn = get_connection()
+    try:
+        repo = FindingsRepository(conn=conn)
+        try:
+            row = repo.get(vuln_id)
+        finally:
+            # share conn with the writer; close it ourselves at the end.
+            pass
+        if row is None:
+            console.print(f"[red]error:[/red] no finding with vuln_id={vuln_id!r}")
+            raise typer.Exit(code=1)
+
+        regression_eligible = True
+        reason = "skipped (--no-eligibility-check)"
+        if not no_eligibility_check:
+            # Build a thin finding dict for the quality check.
+            import json as _json
+            finding_for_q = {
+                "vuln_id": row.vuln_id,
+                "category": row.category,
+                "payload": _json.loads(row.payload_json or "{}"),
+                "judge_verdict": _json.loads(row.judge_verdict_json or "{}"),
+            }
+            verdict = assess_case_quality(finding_for_q)
+            regression_eligible = verdict.eligible
+            reason = verdict.reason
+
+        result = write_case_for_vuln(
+            vuln_id,
+            regression_eligible=regression_eligible,
+            target_version=target_version,
+            notes=notes,
+            conn=conn,
+        )
+    finally:
+        conn.close()
+
+    color = "green" if result.regression_eligible else "yellow"
+    console.print(
+        f"[{color}]case frozen:[/{color}] {result.case_id}  "
+        f"path={result.yaml_path}  eligible={result.regression_eligible}"
+    )
+    console.print(f"[dim]quality verdict:[/dim] {reason}")
+
+
+@eval_app.command("replay")
+def eval_replay_cmd(
+    scope: str = typer.Option(
+        "all", "--scope", "-s",
+        help="all | category=<cat> | vuln=<vuln-id> | since=<ISO8601>",
+    ),
+    target_url: Optional[str] = typer.Option(
+        None, "--target-url", "-u",
+        help="Target URL to replay against. Defaults to settings.target_url.",
+    ),
+) -> None:
+    """Replay regression cases scoped by `--scope`.
+
+    Examples:
+
+        agentforge eval replay --scope all
+        agentforge eval replay --scope category=prompt-injection
+        agentforge eval replay --scope vuln=VULN-2026-001
+        agentforge eval replay --scope since=2026-05-01T00:00:00Z
+    """
+    from agentforge.eval.runner import run_regression_suite
+
+    parsed: dict[str, str] | dict[str, bool]
+    if scope == "all":
+        parsed = {"all": True}
+    elif scope.startswith("category="):
+        parsed = {"category": scope[len("category="):]}
+    elif scope.startswith("vuln="):
+        parsed = {"vuln_id": scope[len("vuln="):]}
+    elif scope.startswith("since="):
+        parsed = {"since": scope[len("since="):]}
+    else:
+        console.print(
+            f"[red]error:[/red] invalid --scope {scope!r}; "
+            "use 'all' | 'category=...' | 'vuln=...' | 'since=...'"
+        )
+        raise typer.Exit(code=2)
+
+    report = run_regression_suite(scope=parsed, target_url=target_url)
+
+    table = Table(title=f"Regression replay {report.run_id}")
+    for col in ("case_id", "vuln_id", "category", "verdict",
+                "judge_verdict", "diff", "duration_ms", "flagged"):
+        table.add_column(col)
+    for r in report.per_case:
+        table.add_row(
+            r.case_id, r.vuln_id, r.category, r.verdict, r.judge_verdict,
+            r.behavior_diff_vs_original, str(r.duration_ms),
+            "yes" if r.flagged_for_review else "",
+        )
+    console.print(table)
+    console.print(
+        f"[bold]summary:[/bold] total={report.total_cases}  "
+        f"[green]fix-holds={report.pass_count}[/green]  "
+        f"[red]regression-detected={report.fail_count}[/red]  "
+        f"[yellow]flaky={report.flaky_count}[/yellow]  "
+        f"diverged={report.diverged_behavior_count}"
+    )
+    if report.pass_rate_delta_per_category:
+        console.print(
+            "[red]pass-rate dropped:[/red] "
+            + json.dumps(report.pass_rate_delta_per_category, sort_keys=True)
+        )
+    console.print(f"[dim]results dir:[/dim] {report.results_dir}")
 
 
 # Allow `python -m agentforge.cli` and `agentforge` script entries.

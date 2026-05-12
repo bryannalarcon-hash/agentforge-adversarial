@@ -42,7 +42,10 @@ from sse_starlette.sse import EventSourceResponse
 from agentforge.agents.judge import verdict_attempt
 from agentforge.db.cost_ledger import LedgerRepository
 from agentforge.db.runs import RunsRepository
+from agentforge.db.users import UsersRepository
 from agentforge.sse import get_event_bus
+from agentforge.threat_corpus import query as threat_query
+from agentforge.threat_corpus import refresh as threat_refresh
 
 
 # ─── Auth stub ──────────────────────────────────────────────────────────
@@ -51,6 +54,35 @@ async def require_user_id(x_user_id: str | None = Header(default=None)) -> str:
     """Trust the X-User-Id header. Replaced by signed cookies in slice 8."""
     if not x_user_id:
         raise HTTPException(status_code=401, detail="missing X-User-Id header")
+    return x_user_id
+
+
+async def require_admin(
+    x_user_id: str | None = Header(default=None),
+) -> str:
+    """Slice-10 admin gate for `POST /api/threat-corpus/refresh`.
+
+    Resolves `X-User-Id` (which carries the user's email per slice-3
+    auth-stub convention) to a `users` row and asserts `role == 'admin'`.
+    Slice 8's signed-cookie auth replaces the header lookup; the role
+    check here will continue to apply against the verified identity.
+    """
+    if not x_user_id:
+        raise HTTPException(status_code=401, detail="missing X-User-Id header")
+    repo = UsersRepository()
+    try:
+        user = repo.get_by_email(x_user_id)
+    finally:
+        repo.close()
+    if user is None:
+        raise HTTPException(
+            status_code=403, detail=f"unknown user {x_user_id!r}",
+        )
+    if user.role != "admin":
+        raise HTTPException(
+            status_code=403,
+            detail=f"role {user.role!r} cannot refresh threat corpus; admin required",
+        )
     return x_user_id
 
 
@@ -79,6 +111,19 @@ class ResumePayload(BaseModel):
     # Free-form forward-compat — rejected fields aren't an error since
     # slice 6+ adds severity-filing approval payloads.
     extras: dict[str, Any] | None = None
+
+
+class ThreatCorpusRefreshPayload(BaseModel):
+    """Body for POST /api/threat-corpus/refresh.
+
+    Both fields are optional. Defaults: refresh every source, read from
+    the offline seed snapshot. Admins flip `use_seed=False` to fetch
+    live (which also writes the first-refresh-done marker per PRD §12
+    default 4).
+    """
+
+    sources: list[str] | None = None
+    use_seed: bool = True
 
 
 class AttemptPayload(BaseModel):
@@ -162,23 +207,74 @@ def build_app() -> FastAPI:
             }
         )
 
-    # ─── Threat-RAG (slice 10 implements; slice 3 returns empty) ────────
+    # ─── Threat-RAG (slice 10 — real Voyage embed + sqlite-vec + Cohere) ──
     @app.get("/api/internal/threat-rag")
     async def get_threat_rag(
         query: str = Query(...),
         category: str | None = None,
         top_k: int = 3,
     ) -> JSONResponse:
-        # TODO: covered by slice 10 — wire Voyage embed + sqlite-vec query.
+        """Answer the in-container Recon agent's RAG GET.
+
+        Per ARCHITECTURE.md §1.3: embed the question with Voyage,
+        retrieve top-20 from `threat_chunks` via sqlite-vec, then
+        Cohere-rerank to `top_k` (default 3). Returns chunks shaped to
+        match `subagent_rpc.rag_client.ThreatChunk` (id/source/title).
+        """
+        try:
+            chunks = threat_query(query, category=category, top_k=top_k)
+        except ValueError as exc:
+            # Bad category — surface as 400 so a typo at the caller is
+            # visible immediately rather than silently returning [].
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return JSONResponse(
             {
                 "query": query,
                 "category": category,
                 "top_k": top_k,
-                "chunks": [],
-                "note": "stub — real RAG lands in slice 10",
+                "chunks": [
+                    {
+                        "id": c.id,
+                        "source": c.source,
+                        "title": c.title,
+                        "content": c.content,
+                        "relevance_score": c.relevance_score,
+                    }
+                    for c in chunks
+                ],
             }
         )
+
+    # ─── Admin: threat-corpus refresh (PRD §3 Slice 10) ─────────────────
+    @app.post("/api/threat-corpus/refresh")
+    async def post_threat_corpus_refresh(
+        payload: ThreatCorpusRefreshPayload | None = None,
+        admin_id: str = Depends(require_admin),
+    ) -> JSONResponse:
+        """Trigger a fetch → chunk → embed → write cycle.
+
+        Admin-role-gated. The refresher is synchronous; on a healthy
+        seed-mode run it returns in well under a second. Live-mode
+        fetches over HTTP can take longer — slice-10 caller may want
+        to run this from the CLI rather than the API for very long
+        live refreshes.
+        """
+        body = payload or ThreatCorpusRefreshPayload()
+        try:
+            report = threat_refresh(
+                sources=body.sources, use_seed=body.use_seed,
+            )
+        except Exception as exc:  # pragma: no cover — covered by EvalSubAgent
+            raise HTTPException(
+                status_code=500,
+                detail=f"refresh failed: {exc}",
+            ) from exc
+        # 207 if some sources errored but at least one succeeded; 200
+        # for a clean run. The CLI maps non-empty errors to exit code 1.
+        status = 200 if not report.errors else 207
+        body_json = report.to_json()
+        body_json["admin"] = admin_id
+        return JSONResponse(body_json, status_code=status)
 
     # ─── SSE stream ─────────────────────────────────────────────────────
     @app.get("/api/conversations/{conversation_id}/stream")

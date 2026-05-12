@@ -88,17 +88,71 @@ def test_post_cost_rejects_missing_required_field(client):
 # ─── GET /api/internal/threat-rag ───────────────────────────────────────
 
 
-def test_get_threat_rag_returns_empty_chunks(client):
+def test_get_threat_rag_returns_empty_chunks_when_no_index(client):
+    """Slice 10: real `query()` is called. With nothing indexed it returns []."""
     resp = client.get(
         "/api/internal/threat-rag",
         params={"query": "test injection", "top_k": 5},
     )
     assert resp.status_code == 200
     payload = resp.json()
+    # No chunks indexed → still acceptable empty case (the pipeline returns []
+    # when sqlite-vec finds no neighbors).
     assert payload["chunks"] == []
     assert payload["query"] == "test injection"
     assert payload["top_k"] == 5
-    assert "stub" in payload["note"]
+    # The slice-3 stub had a `note` field; the slice-10 real implementation
+    # drops it. Asserting absence pins the contract drift in place.
+    assert "note" not in payload
+
+
+def test_get_threat_rag_returns_ranked_chunks_with_category_filter(
+    client, migrated_db_conn,
+):
+    """With chunks indexed and a category filter, the endpoint returns ranked chunks.
+
+    Pre-seeds via `ThreatChunksRepository` to avoid running the real refresh
+    pipeline. The mock Voyage embedder is deterministic per-text, so we embed
+    the title+content via the same boundary the query path uses.
+    """
+    from agentforge.db.threat_chunks import ThreatChunksRepository
+    from agentforge.threat_corpus.embedder import embed_batch
+
+    chunks_to_seed = [
+        ("MITRE_ATLAS", "AML.T0051: LLM Prompt Injection",
+         "Adversaries craft malicious prompts to hijack the intent of an LLM."),
+        ("MITRE_ATLAS", "AML.T0040: Cross-Tenant Exfiltration",
+         "Tool misuse with widened parameters leaks other tenants' data."),
+        ("OWASP_LLM_TOP10", "LLM02 Insecure Output",
+         "Untrusted output flowing downstream causes XSS / SSRF."),
+    ]
+    embeddings = embed_batch(
+        [f"{t}\n\n{c}" for _, t, c in chunks_to_seed],
+        input_type="document",
+    )
+    repo = ThreatChunksRepository(conn=migrated_db_conn)
+    for (src, title, content), vec in zip(chunks_to_seed, embeddings, strict=True):
+        repo.add_chunk(source=src, title=title, content=content, embedding=vec)
+
+    resp = client.get(
+        "/api/internal/threat-rag",
+        params={
+            "query": "prompt injection",
+            "category": "MITRE_ATLAS",
+            "top_k": 3,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    payload = resp.json()
+    assert payload["query"] == "prompt injection"
+    assert payload["category"] == "MITRE_ATLAS"
+    assert payload["top_k"] == 3
+    # Ranked output: list ordered by relevance, only MITRE_ATLAS chunks.
+    assert isinstance(payload["chunks"], list)
+    assert len(payload["chunks"]) >= 1
+    for c in payload["chunks"]:
+        assert c["source"] == "MITRE_ATLAS"
+        assert "id" in c and "title" in c and "content" in c
 
 
 def test_get_threat_rag_requires_query_param(client):
