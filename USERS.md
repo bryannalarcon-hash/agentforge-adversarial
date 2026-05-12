@@ -62,7 +62,7 @@ Each use case names a specific triggered scenario. The platform must satisfy all
 ### UC-3 — On-demand investigation (HITL two-phase, hands-off optional)
 
 - **Trigger:** team member submits a hypothesis or escalates a customer-reported bug.
-- **Inputs:** seed prompt / payload / suspected attack vector; hands-off flag (default off).
+- **Inputs:** target URL (must be in the platform's pre-registered `target_versions` allowlist; admin registers via CLI), seed prompt / payload / suspected attack vector, optional `hands_off` flag. Submitted via the Supervisor's `investigate(url, scope?, hands_off?)` tool.
 - **Phase A — Recon:** Reconnaissance sub-agent produces an attack-surface map for the vector and a cost estimate for the deep investigation.
 - **Approval gate (default HITL-on):** team approves, modifies scope, or rejects. Hands-off flag bypasses this gate.
 - **Phase B — Investigation:** Red Team specialist mutates around the approved vector; Judge verdicts each attempt; Scribe normalizes.

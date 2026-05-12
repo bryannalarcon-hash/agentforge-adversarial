@@ -63,3 +63,6 @@ Thumbs.db
 
 # ── Dev-session-only artifacts ──────────────────────────────────────────
 wk3_graph*.png
+
+# ── Operational deployment log (local-only; per-operator history) ───────
+.deployment-log.md

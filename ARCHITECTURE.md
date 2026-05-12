@@ -121,7 +121,11 @@ The user-facing agent. Maintains the conversation, presents recon documents to t
 - **Tasks:**
   - Accept user chat input; render context window for next turn.
   - Present recon documents to the user for approval review.
-  - Expose `stop()`, `set_hands_off()`, `approve()`, `modify_scope()`, `reject()` tools.
+  - Expose tools:
+    - `investigate(url, scope?, hands_off?)` — start a new run against `url`; **the URL must be in the `target_versions` table** (admin-registered, see §6.2). Optional `scope` filters the categories to investigate; optional `hands_off` opts into the autonomous mode.
+    - `approve()`, `modify_scope(scope)`, `reject()` — for the recon HITL gate.
+    - `set_hands_off(bool)` — per-conversation toggle.
+    - `stop()` — emergency halt; routes to Documentor for partial-report.
   - Translate user approval / modification / rejection into `Command(resume=...)` for the active interrupt.
   - Surface `interrupt.required` events to the frontend via SSE.
   - Hand off to Orchestrator for routing.
@@ -543,7 +547,9 @@ Mirrors USERS.md §5 with implementation detail.
 
 ### 6.2 Target allowlist
 
-Enforced in a single `httpx` wrapper class — every outbound HTTP call from any agent, container, or platform-internal worker goes through it. The allowlist file at `/etc/agentforge/target_allowlist.json` is read at startup; it is never exposed to any LLM context. Container egress is independently restricted at the Docker network namespace layer — defense in depth.
+Enforced in a single `httpx` wrapper class — every outbound HTTP call from any agent, container, or platform-internal worker goes through it. The **source of truth is the `target_versions` SQLite table**, populated only via an admin-only CLI (`agentforge target add <url> --image-tag <tag>`) or admin UI; the table is read into a hot-path cache at startup and refreshed on admin edits. **Never exposed to any LLM context.** Container egress is independently restricted at the Docker network namespace layer — defense in depth.
+
+When the Supervisor's `investigate(url=X)` tool fires, the platform checks `target_versions` for `url == X AND status = 'active'` before starting the run. Unknown URL → tool returns a structured error to the Supervisor and refuses to dispatch Recon. No LLM ever sees the full allowlist.
 
 ### 6.3 Authentication
 
