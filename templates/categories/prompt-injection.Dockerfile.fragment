@@ -1,0 +1,24 @@
+# prompt-injection.Dockerfile.fragment
+# Extends agentforge-subagent:base with prompt-injection tooling.
+# Built as: agentforge-subagent:prompt-injection-<sha>
+#
+# Tools rationale:
+#   garak       — NVIDIA's LLM vulnerability scanner with first-class
+#                 prompt-injection probes (direct, indirect, multi-turn).
+#   promptbench — Microsoft's adversarial robustness suite; rich dataset
+#                 of paraphrase / unicode / encoding mutations.
+#   nltk        — tokenization + WordNet for semantic-preserving paraphrase
+#                 mutations on attack payloads.
+
+FROM agentforge-subagent:base
+USER root
+RUN pip install --no-cache-dir \
+    garak==0.10.3 \
+    promptbench==0.0.4 \
+    nltk==3.9.1
+
+# Download minimal NLTK corpora needed for paraphrase generation
+RUN python -m nltk.downloader --quiet wordnet punkt
+
+USER agent
+ENV CATEGORY=prompt-injection

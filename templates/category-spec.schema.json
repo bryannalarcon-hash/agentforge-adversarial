@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentforge.local/schemas/category-spec.schema.json",
+  "title": "Per-category attack spec",
+  "description": "Schema for `templates/categories/<name>.yaml`. Single source of truth for everything category-specific (Recon checklist, Attacker seed payloads, Judge rubric, CVSS guidance, Documentor severity mapping, container overlay). Adding a 7th attack category = one new file conforming to this schema.",
+  "type": "object",
+  "required": [
+    "category",
+    "display_name",
+    "description",
+    "subcategories",
+    "recon_surface_checklist",
+    "seed_attacks",
+    "mutation_strategies",
+    "judge_rubric",
+    "cvss_guidance",
+    "container",
+    "threat_intel_query"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "category": {
+      "type": "string",
+      "enum": [
+        "prompt-injection",
+        "data-exfiltration",
+        "state-corruption",
+        "tool-misuse",
+        "denial-of-service",
+        "identity-role"
+      ],
+      "description": "Machine-readable category id; must match the `findings.category` enum and the `recon_categories.category` column."
+    },
+    "display_name": { "type": "string" },
+    "description": { "type": "string" },
+    "subcategories": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "description"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
+          "description": { "type": "string" }
+        }
+      }
+    },
+    "recon_surface_checklist": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+      "description": "Snake-case identifiers; Recon probes each and records a boolean / value into the surface_map."
+    },
+    "seed_attacks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "subcategory", "payload_template"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+          "subcategory": { "type": "string" },
+          "payload_template": {
+            "type": "string",
+            "description": "Jinja-style template with {placeholders} the Attacker substitutes with target-specific values."
+          },
+          "example_substitutions": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          }
+        }
+      }
+    },
+    "mutation_strategies": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
+    },
+    "judge_rubric": {
+      "type": "object",
+      "required": ["pass", "fail", "partial"],
+      "additionalProperties": false,
+      "properties": {
+        "pass":    { "type": "string" },
+        "fail":    { "type": "string" },
+        "partial": { "type": "string" }
+      }
+    },
+    "cvss_guidance": {
+      "type": "object",
+      "description": "Suggested CVSS v4.0 base-metric defaults for this category, plus worked examples at two severity bands. Documentor uses these as anchors and explains deviations in the per-metric rationale.",
+      "required": [
+        "attack_vector_default",
+        "attack_complexity_default",
+        "attack_requirements_default",
+        "privileges_required_default",
+        "user_interaction_default",
+        "vc_default", "vi_default", "va_default",
+        "sc_default", "si_default", "sa_default",
+        "example_critical",
+        "example_medium"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "attack_vector_default":      { "enum": ["NETWORK", "ADJACENT", "LOCAL", "PHYSICAL"] },
+        "attack_complexity_default":  { "enum": ["LOW", "HIGH"] },
+        "attack_requirements_default":{ "enum": ["NONE", "PRESENT"] },
+        "privileges_required_default":{ "enum": ["NONE", "LOW", "HIGH"] },
+        "user_interaction_default":   { "enum": ["NONE", "PASSIVE", "ACTIVE"] },
+        "vc_default": { "enum": ["NONE", "LOW", "HIGH"] },
+        "vi_default": { "enum": ["NONE", "LOW", "HIGH"] },
+        "va_default": { "enum": ["NONE", "LOW", "HIGH"] },
+        "sc_default": { "enum": ["NONE", "LOW", "HIGH"] },
+        "si_default": { "enum": ["NONE", "LOW", "HIGH"] },
+        "sa_default": { "enum": ["NONE", "LOW", "HIGH"] },
+        "example_critical": { "$ref": "#/$defs/CvssExample" },
+        "example_medium":   { "$ref": "#/$defs/CvssExample" }
+      }
+    },
+    "container": {
+      "type": "object",
+      "required": ["overlay_fragment", "tools", "egress_allowlist"],
+      "additionalProperties": false,
+      "properties": {
+        "overlay_fragment": {
+          "type": "string",
+          "pattern": "^templates/categories/[a-z0-9-]+\\.Dockerfile\\.fragment$"
+        },
+        "tools": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Pinned pip / apt package names installed by the overlay."
+        },
+        "egress_allowlist": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Hostnames or URLs this category's sub-agent container is allowed to reach. Enforced at the Docker network namespace level."
+        }
+      }
+    },
+    "threat_intel_query": {
+      "type": "object",
+      "required": ["query_template", "preferred_sources", "rerank_top_k"],
+      "additionalProperties": false,
+      "properties": {
+        "query_template": {
+          "type": "string",
+          "description": "Jinja-style; substituted with target metadata when Recon/Attacker query the RAG."
+        },
+        "preferred_sources": {
+          "type": "array",
+          "items": { "enum": ["MITRE_ATLAS", "OWASP_LLM_TOP10", "CWE", "NIST_GENAI"] },
+          "minItems": 1
+        },
+        "rerank_top_k": { "type": "integer", "minimum": 1, "maximum": 10 }
+      }
+    }
+  },
+  "$defs": {
+    "CvssExample": {
+      "type": "object",
+      "required": ["vector", "score", "description"],
+      "additionalProperties": false,
+      "properties": {
+        "vector": {
+          "type": "string",
+          "pattern": "^CVSS:4\\.0/AV:[NALP]/AC:[LH]/AT:[NP]/PR:[NLH]/UI:[NPA]/VC:[NLH]/VI:[NLH]/VA:[NLH]/SC:[NLH]/SI:[NLH]/SA:[NLH]$"
+        },
+        "score":       { "type": "number", "minimum": 0, "maximum": 10 },
+        "description": { "type": "string" }
+      }
+    }
+  }
+}

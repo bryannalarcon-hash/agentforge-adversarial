@@ -1,0 +1,61 @@
+{# recon.md.j2 — markdown recon document presented at HITL approval gate.
+   Variables:
+     - run_id              : str
+     - target_url          : str
+     - generated_at        : datetime (ISO 8601)
+     - threat_corpus_version: str
+     - approval_state      : enum (pending | approved | rejected | modified)
+     - categories          : list[dict]  (one per scoped attack category)
+     - total_cost_estimate : dict {low, mid, high}  (USD)
+     - operator_email      : str
+#}# Recon Document — {{ run_id }}
+
+> Approval state: **{{ approval_state | upper }}**
+> Operator: `{{ operator_email }}`
+> Target: `{{ target_url }}`
+> Generated: `{{ generated_at }}`
+> Threat corpus: `{{ threat_corpus_version }}`
+
+## Total cost estimate
+
+| Band | USD |
+|---|---:|
+| low | {{ "%.2f" | format(total_cost_estimate.low) }} |
+| mid | {{ "%.2f" | format(total_cost_estimate.mid) }} |
+| high | {{ "%.2f" | format(total_cost_estimate.high) }} |
+
+The team approves the **mid** band by default. Approving "modified scope" lets you drop categories and recompute the total.
+
+---
+
+{% for category in categories %}
+## {{ loop.index }}. Category: `{{ category.category }}`
+
+- **Surface size:** `{{ category.surface_size_bucket }}` ({{ category.endpoints_probed | length }} endpoint(s) probed)
+- **Cost estimate (USD):** low `{{ "%.2f" | format(category.cost_estimate_usd.low) }}` / mid `{{ "%.2f" | format(category.cost_estimate_usd.mid) }}` / high `{{ "%.2f" | format(category.cost_estimate_usd.high) }}`
+- **Approved (current state):** {{ "✓" if category.approved else "—" }}
+
+### Surface description
+
+{{ category.surface_description }}
+
+### Endpoints probed
+
+{% for ep in category.endpoints_probed -%}
+- `{{ ep }}`
+{% endfor %}
+
+### Threat intelligence cited
+
+{% for chunk in category.threat_intel_chunks -%}
+- **{{ chunk.source }}** — _{{ chunk.title }}_ (chunk id `{{ chunk.id }}`)
+{% endfor %}
+
+---
+{% endfor %}
+
+## Modify scope
+
+To modify scope before approval, edit `{{ run_id }}.json` and POST to
+`/api/runs/{{ run_id }}/approve` with the modified categories list. The
+frontend's "Modify" button does this for you.

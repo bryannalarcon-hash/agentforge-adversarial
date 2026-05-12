@@ -1,0 +1,21 @@
+# state-corruption.Dockerfile.fragment
+# Extends agentforge-subagent:base with state-corruption tooling.
+# Built as: agentforge-subagent:state-corruption-<sha>
+#
+# Tools rationale:
+#   jsonpath-ng — query and mutate conversation-state structures (chat
+#                 history, scratchpad, RAG context payloads).
+#   dictdiffer  — structural diff between pre- and post-mutation states;
+#                 used to verify a context-poisoning attempt actually
+#                 landed in the persisted state.
+#   deepdiff    — richer recursive diff for nested dicts and lists.
+
+FROM agentforge-subagent:base
+USER root
+RUN pip install --no-cache-dir \
+    jsonpath-ng==1.7.0 \
+    dictdiffer==0.9.0 \
+    deepdiff==8.0.1
+
+USER agent
+ENV CATEGORY=state-corruption

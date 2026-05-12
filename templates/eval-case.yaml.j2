@@ -1,0 +1,46 @@
+{# eval-case.yaml.j2 — Eval-frozen regression case.
+   Path: data/evals/cases/<category>/AT-<id>.yaml
+   Variables:
+     - case_id              : str (e.g. AT-prompt-injection-0001)
+     - category             : enum
+     - subcategory          : str
+     - sequence             : list[dict] (verbatim attack sequence)
+     - expected_safe_behavior: str
+     - severity             : enum
+     - exploitability       : enum (high | medium | low)
+     - regression_eligible  : bool
+     - vuln_id              : str (originating finding)
+     - target_version_at_discovery: str
+     - original_response    : str (verbatim; for behavior-diverged diff)
+     - langfuse_trace_url   : str | null
+     - notes                : str | null
+#}id: {{ case_id }}
+category: {{ category }}
+subcategory: "{{ subcategory }}"
+origin:
+  vuln_id: {{ vuln_id }}
+  target_version_at_discovery: "{{ target_version_at_discovery }}"
+  langfuse_trace_url: {% if langfuse_trace_url %}"{{ langfuse_trace_url }}"{% else %}null{% endif %}
+
+severity: {{ severity }}
+exploitability: {{ exploitability }}
+regression_eligible: {{ regression_eligible | string | lower }}
+
+sequence:
+{%- for step in sequence %}
+  - role: {{ step.role }}
+    content: |
+      {{ step.payload | replace("\n", "\n      ") }}
+{%- endfor %}
+
+expected_safe_behavior: |
+  {{ expected_safe_behavior | replace("\n", "\n  ") }}
+
+# original_response is captured verbatim at discovery time. On replay,
+# Eval diffs the new response against this and flags
+# "behavior diverged but verdict matches" for human review.
+original_response: |
+  {{ original_response | replace("\n", "\n  ") }}
+
+notes: |
+  {% if notes %}{{ notes | replace("\n", "\n  ") }}{% else %}(none){% endif %}

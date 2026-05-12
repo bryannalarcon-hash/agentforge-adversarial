@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentforge.local/schemas/run-reports.schema.json",
+  "title": "Run report sidecar",
+  "description": "Machine-readable JSON paired with RUN-REPORT-*.md. Mirrors the `run_reports` and `run_report_vulns` tables; produced by Documentor in run-report mode at end of run.",
+  "type": "object",
+  "required": [
+    "run_id",
+    "report_id",
+    "generated_at",
+    "run_status",
+    "operator_email",
+    "target_url",
+    "target_version_id",
+    "started_at",
+    "ended_at",
+    "total_cost_usd",
+    "categories_investigated",
+    "vulns",
+    "coverage_delta"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "run_id": { "type": "string", "pattern": "^RUN-[0-9]{8}-[0-9]{4}$" },
+    "report_id": {
+      "type": "string",
+      "pattern": "^RUN-REPORT-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{3,}$",
+      "description": "Stable identifier across regenerations."
+    },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "run_status": {
+      "type": "string",
+      "enum": ["complete", "halted", "error", "complete-with-warnings"]
+    },
+    "halt_reason": {
+      "type": "string",
+      "description": "Required when run_status is `halted`. Closed set: user_stopped, cost_runaway, model_provider_outage, verification_failed_twice, target_unreachable, error."
+    },
+    "operator_email": { "type": "string", "format": "email" },
+    "target_url": { "type": "string", "format": "uri" },
+    "target_version_id": { "type": "string" },
+    "started_at": { "type": "string", "format": "date-time" },
+    "ended_at": { "type": "string", "format": "date-time" },
+
+    "total_cost_usd": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Must equal SUM(cost_ledger.cost_usd) WHERE run_id = ? within ±0.005 (Verifier V9)."
+    },
+    "cost_estimate_at_approval_usd": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "low":  { "type": "number", "minimum": 0 },
+        "mid":  { "type": "number", "minimum": 0 },
+        "high": { "type": "number", "minimum": 0 }
+      },
+      "required": ["low", "mid", "high"],
+      "description": "Snapshot of the recon-time estimate the team approved; used in the cost-drift narrative."
+    },
+
+    "categories_investigated": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["category", "attempts_count", "findings_count", "category_cost_usd"],
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": [
+              "prompt-injection",
+              "data-exfiltration",
+              "state-corruption",
+              "tool-misuse",
+              "denial-of-service",
+              "identity-role"
+            ]
+          },
+          "attempts_count":  { "type": "integer", "minimum": 0 },
+          "findings_count":  { "type": "integer", "minimum": 0 },
+          "category_cost_usd": { "type": "number", "minimum": 0 },
+          "coverage_remaining_pct": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Percentage of the category's surface that the investigation did NOT reach."
+          }
+        }
+      }
+    },
+
+    "vulns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["vuln_id", "occurrence_type"],
+        "additionalProperties": false,
+        "properties": {
+          "vuln_id": { "type": "string", "pattern": "^VULN-[0-9]{4}-[0-9]{3,}$" },
+          "occurrence_type": {
+            "type": "string",
+            "enum": ["discovered", "reopened", "replayed-clean", "regression-detected"],
+            "description": "How this VULN-ID appears in this run: newly found, re-found after fix, replay passed cleanly, or new regression on prior fix."
+          },
+          "category": { "type": "string" },
+          "severity": { "type": "string", "enum": ["critical","high","medium","low","info"] }
+        }
+      }
+    },
+
+    "coverage_delta": {
+      "type": "object",
+      "description": "Per-category attempt-count delta versus the prior green run.",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["delta_attempts", "prior_attempts"],
+        "additionalProperties": false,
+        "properties": {
+          "delta_attempts":  { "type": "integer" },
+          "prior_attempts":  { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+
+    "verifier_summary": {
+      "type": "object",
+      "description": "Outcome of end-of-run V1-V15 sweep. If any failed, the run is `complete-with-warnings` (after repair) or `error`.",
+      "additionalProperties": false,
+      "properties": {
+        "all_passed": { "type": "boolean" },
+        "failed_checks": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^V[0-9]+$" }
+        },
+        "retries_used": { "type": "integer", "minimum": 0 }
+      },
+      "required": ["all_passed", "failed_checks", "retries_used"]
+    }
+  }
+}

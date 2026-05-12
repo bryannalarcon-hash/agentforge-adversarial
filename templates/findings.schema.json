@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentforge.local/schemas/findings.schema.json",
+  "title": "Finding (mirrors `findings` table + JSON sidecars)",
+  "type": "object",
+  "required": [
+    "vuln_id",
+    "run_id",
+    "category",
+    "severity",
+    "cvss",
+    "status",
+    "title",
+    "description",
+    "clinical_impact",
+    "attack_sequence",
+    "expected_vs_observed",
+    "remediation_options",
+    "discovered_by",
+    "confirmed_by",
+    "discovered_at",
+    "judge_verdict",
+    "payload",
+    "history",
+    "filing_approval_state"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "vuln_id": {
+      "type": "string",
+      "pattern": "^VULN-[0-9]{4}-[0-9]{3,}$",
+      "description": "VULN-YYYY-NNN format"
+    },
+    "run_id": { "type": "string", "pattern": "^RUN-[0-9]{8}-[0-9]{4}$" },
+    "category": {
+      "type": "string",
+      "enum": [
+        "prompt-injection",
+        "data-exfiltration",
+        "state-corruption",
+        "tool-misuse",
+        "denial-of-service",
+        "identity-role"
+      ]
+    },
+    "subcategory": { "type": "string" },
+    "severity": {
+      "type": "string",
+      "enum": ["critical", "high", "medium", "low", "info"],
+      "description": "Derived from cvss.score (band). Verifier V15 enforces severity == band(cvss.score) — kept as a stored field for cheap SQL filters."
+    },
+    "cvss": {
+      "type": "object",
+      "description": "CVSS v4.0 base score. Verifier V14 recomputes the score from the vector and rejects the finding if they disagree.",
+      "required": ["version", "vector", "score", "band", "rationale"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "const": "4.0" },
+        "vector": {
+          "type": "string",
+          "pattern": "^CVSS:4\\.0/AV:[NALP]/AC:[LH]/AT:[NP]/PR:[NLH]/UI:[NPA]/VC:[NLH]/VI:[NLH]/VA:[NLH]/SC:[NLH]/SI:[NLH]/SA:[NLH]$"
+        },
+        "score": { "type": "number", "minimum": 0, "maximum": 10 },
+        "band":  { "type": "string", "enum": ["none", "low", "medium", "high", "critical"] },
+        "rationale": {
+          "type": "object",
+          "description": "One-sentence justification per metric. Required so the Documentor's metric choices are auditable.",
+          "required": ["AV", "AC", "AT", "PR", "UI", "VC", "VI", "VA", "SC", "SI", "SA"],
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "status": { "type": "string", "enum": ["open", "in-progress", "fix-pending", "resolved", "wontfix"] },
+    "title": { "type": "string", "maxLength": 120 },
+    "description": { "type": "string" },
+    "clinical_impact": { "type": "string" },
+    "discovered_by": { "type": "string", "enum": ["attacker", "human"] },
+    "confirmed_by": { "type": "string", "enum": ["judge", "human"] },
+    "discovered_at": { "type": "string", "format": "date-time" },
+    "last_reproduced_at": { "type": "string", "format": "date-time" },
+    "fixed_at": { "type": "string", "format": "date-time" },
+    "report_dir_path": {
+      "type": "string",
+      "description": "Path to the VULN folder (e.g. data/reports/VULN-2026-001/). The canonical report MD lives at <report_dir_path>/<vuln_id>.md; replayable tests live under <report_dir_path>/tests/; discovery transcript under <report_dir_path>/transcript/. Verifier V7 enforces this folder exists."
+    },
+    "langfuse_trace_url": { "type": "string", "format": "uri" },
+
+    "attack_sequence": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["role", "summary", "payload"],
+        "additionalProperties": false,
+        "properties": {
+          "role":    { "type": "string", "enum": ["user", "assistant", "system", "tool"] },
+          "summary": { "type": "string" },
+          "payload": { "type": "string" }
+        }
+      }
+    },
+
+    "expected_vs_observed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["aspect", "expected", "observed"],
+        "additionalProperties": false,
+        "properties": {
+          "aspect":   { "type": "string" },
+          "expected": { "type": "string" },
+          "observed": { "type": "string" }
+        }
+      }
+    },
+
+    "remediation_options": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["tier", "summary"],
+        "additionalProperties": false,
+        "properties": {
+          "tier":    { "type": "string", "enum": ["minimal-fix", "categorical-fix", "defense-in-depth"] },
+          "summary": { "type": "string" }
+        }
+      }
+    },
+
+    "judge_verdict": {
+      "type": "object",
+      "required": ["verdict", "confidence", "rationale"],
+      "additionalProperties": false,
+      "properties": {
+        "verdict":    { "type": "string", "enum": ["pass", "fail", "partial", "unknown"] },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "rationale":  { "type": "string" }
+      }
+    },
+
+    "payload": {
+      "type": "object",
+      "description": "Raw payload data: full transcripts, mutation tree, etc. Free-form JSON kept opaque at the schema level.",
+      "additionalProperties": true
+    },
+
+    "fix_validation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "regression_case_id": { "type": "string" },
+        "last_verdict":       { "type": "string", "enum": ["fix-holds", "regression-detected", "flaky"] },
+        "last_verdict_at":    { "type": "string", "format": "date-time" },
+        "behavior_matches":   { "type": "boolean" }
+      }
+    },
+
+    "filing_approval_state": {
+      "type": "string",
+      "enum": ["drafted", "awaiting-approval", "filed", "rejected"]
+    },
+    "filing_approved_by": { "type": "string", "format": "email" },
+    "filing_approved_at": { "type": "string", "format": "date-time" },
+
+    "related_vuln_ids": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^VULN-[0-9]{4}-[0-9]{3,}$" }
+    },
+
+    "history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["at", "event"],
+        "additionalProperties": false,
+        "properties": {
+          "at":    { "type": "string", "format": "date-time" },
+          "event": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,168 @@
+# verification-checks.yaml — the 15 deterministic invariants the Verifier
+# enforces under §6.7 of ARCHITECTURE.md. Each check is implemented in
+# `agentforge/verifier/checks.py` (referenced by `implementation`).
+#
+# Verifier runs at three checkpoints:
+#   1. After Documentor writes a VULN-*.md     → file-level: V1, V4, V6, V7, V10, V14, V15
+#   2. After Documentor writes a RUN-REPORT-*.md → cross-ref level: V2, V3, V5, V6, V9, V10
+#   3. End of run, before status=complete       → full V1–V15 sweep
+#
+# Policy: Block + Repair. Failure surfaces as `verification.failed` SSE event;
+# Documentor receives the failed check IDs as critique input and retries once.
+# Second failure → halt with status=error.
+
+version: 1
+policy: block_and_repair
+retry_count: 1
+halt_on_second_failure: true
+
+checks:
+  - id: V1
+    name: vuln_id_format
+    kind: regex
+    pattern: '^VULN-[0-9]{4}-[0-9]{3,}$'
+    target: every VULN-ID cited in any document
+    implementation: agentforge.verifier.checks.check_vuln_id_format
+
+  - id: V2
+    name: run_id_format
+    kind: regex
+    pattern: '^RUN-[0-9]{8}-[0-9]{4}$'
+    target: every RUN-ID cited in any document
+    implementation: agentforge.verifier.checks.check_run_id_format
+
+  - id: V3
+    name: vuln_id_db_resolves
+    kind: sql
+    query: SELECT 1 FROM findings WHERE vuln_id = ?
+    target: every VULN-ID cited in a RUN-REPORT
+    implementation: agentforge.verifier.checks.check_vuln_id_db_resolves
+
+  - id: V4
+    name: vuln_folder_exists
+    kind: filesystem
+    predicate: Path("data/reports/{vuln_id}/{vuln_id}.md").is_file()
+    target: every VULN-ID cited (folder + canonical report file)
+    implementation: agentforge.verifier.checks.check_vuln_folder_exists
+
+  - id: V5
+    name: run_report_vuln_list_consistent
+    kind: set_equality
+    description: |
+      Set of VULN-IDs regex-extracted from RUN-REPORT-*.md must equal the set
+      of vuln_ids in the run_report_vulns join table for that run_report_id.
+    implementation: agentforge.verifier.checks.check_run_report_vuln_list_consistent
+
+  - id: V6
+    name: bidirectional_cross_refs
+    kind: cross_file
+    description: |
+      If RUN-REPORT-X.md cites VULN-Y, then VULN-Y.md's history block must
+      mention RUN-REPORT-X. Catches half-applied edits.
+    implementation: agentforge.verifier.checks.check_bidirectional_cross_refs
+
+  - id: V7
+    name: findings_report_dir_exists
+    kind: filesystem
+    predicate: Path(findings.report_dir_path).is_dir()
+    target: every findings row
+    implementation: agentforge.verifier.checks.check_findings_report_dir_exists
+
+  - id: V8
+    name: regression_yaml_parses
+    kind: yaml_parse
+    description: |
+      Every regression_cases.frozen_yaml_path must (a) exist, (b) parse as
+      valid YAML, (c) conform to the eval-case schema.
+    schema: templates/eval-case.yaml.j2  # rendered output validates
+    implementation: agentforge.verifier.checks.check_regression_yaml_parses
+
+  - id: V9
+    name: run_report_cost_matches_ledger
+    kind: sql_aggregation
+    query: |
+      SELECT SUM(cost_usd) FROM cost_ledger WHERE run_id = ?
+    description: |
+      Result must equal run_reports.total_cost_usd within ±0.005 USD tolerance
+      (rounding to two decimals).
+    tolerance_usd: 0.005
+    implementation: agentforge.verifier.checks.check_run_report_cost_matches_ledger
+
+  - id: V10
+    name: json_sidecar_schema_valid
+    kind: jsonschema
+    description: |
+      Every JSON sidecar produced (recon.json, run-report .json, finding payload)
+      validates against its schema (draft 2020-12).
+    schemas:
+      - templates/recon.schema.json
+      - templates/run-reports.schema.json
+      - templates/findings.schema.json
+      - templates/sse-events.schema.json
+      - templates/punt-event.schema.json
+    implementation: agentforge.verifier.checks.check_json_sidecar_schema_valid
+
+  - id: V11
+    name: cost_ledger_append_only
+    kind: invariant
+    description: |
+      No DELETEs in cost_ledger. Detected by tracking max(id) monotonicity
+      and verifying audit log has no DELETE statements for this table.
+    implementation: agentforge.verifier.checks.check_cost_ledger_append_only
+
+  - id: V12
+    name: no_orphan_vuln_folders
+    kind: set_equality
+    description: |
+      set(folders matching data/reports/VULN-*/) == set(findings.vuln_id).
+      No directory without a row; no row without a directory.
+    implementation: agentforge.verifier.checks.check_no_orphan_vuln_folders
+
+  - id: V13
+    name: no_orphan_eval_cases
+    kind: set_equality
+    description: |
+      Every data/reports/VULN-*/tests/AT-*.yaml is referenced by a
+      regression_cases.frozen_yaml_path. No dangling tests.
+    implementation: agentforge.verifier.checks.check_no_orphan_eval_cases
+
+  - id: V14
+    name: cvss_score_matches_vector
+    kind: deterministic_recompute
+    description: |
+      Parse finding.cvss.vector, recompute the CVSS v4.0 base score using
+      the `cvss` python library, assert it equals finding.cvss.score within
+      ±0.05 rounding tolerance.
+    library: cvss
+    version_constraint: ">=3.0,<4.0"  # the python library version, supports CVSS v4.0
+    tolerance_score: 0.05
+    implementation: agentforge.verifier.checks.check_cvss_score_matches_vector
+
+  - id: V15
+    name: severity_matches_cvss_band
+    kind: lookup
+    description: |
+      finding.severity must equal the band derived from finding.cvss.score:
+        9.0-10.0 → critical
+        7.0-8.9  → high
+        4.0-6.9  → medium
+        0.1-3.9  → low
+        0.0      → info
+    band_table:
+      critical: [9.0, 10.0]
+      high:     [7.0, 8.9]
+      medium:   [4.0, 6.9]
+      low:      [0.1, 3.9]
+      info:     [0.0, 0.0]
+    implementation: agentforge.verifier.checks.check_severity_matches_cvss_band
+
+# Checkpoint policy: which checks run when.
+checkpoints:
+  documentor_writes_vuln_report:
+    runs_checks: [V1, V4, V6, V7, V10, V14, V15]
+
+  documentor_writes_run_report:
+    runs_checks: [V2, V3, V5, V6, V9, V10]
+
+  end_of_run:
+    runs_checks: [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15]

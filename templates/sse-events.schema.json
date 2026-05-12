@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentforge.local/schemas/sse-events.schema.json",
+  "title": "Server-Sent Events emitted on /api/conversations/:id/stream",
+  "description": "Discriminated union over the six event types named in ARCHITECTURE.md §3.6.",
+  "oneOf": [
+    { "$ref": "#/$defs/SubagentStarted" },
+    { "$ref": "#/$defs/SubagentFinished" },
+    { "$ref": "#/$defs/FindingDiscovered" },
+    { "$ref": "#/$defs/CostUpdate" },
+    { "$ref": "#/$defs/RunStatusChanged" },
+    { "$ref": "#/$defs/InterruptRequired" },
+    { "$ref": "#/$defs/VerificationFailed" }
+  ],
+  "$defs": {
+    "EventBase": {
+      "type": "object",
+      "required": ["event", "emitted_at", "run_id"],
+      "properties": {
+        "event":      { "type": "string" },
+        "emitted_at": { "type": "string", "format": "date-time" },
+        "run_id":     { "type": "string", "pattern": "^RUN-[0-9]{8}-[0-9]{4}$" }
+      }
+    },
+
+    "SubagentStarted": {
+      "allOf": [
+        { "$ref": "#/$defs/EventBase" },
+        {
+          "properties": {
+            "event":        { "const": "subagent.started" },
+            "agent":        { "type": "string", "enum": ["recon", "attacker"] },
+            "category":     { "type": "string" },
+            "container_id": { "type": "string" }
+          },
+          "required": ["agent", "category", "container_id"]
+        }
+      ]
+    },
+
+    "SubagentFinished": {
+      "allOf": [
+        { "$ref": "#/$defs/EventBase" },
+        {
+          "properties": {
+            "event":     { "const": "subagent.finished" },
+            "agent":     { "type": "string", "enum": ["recon", "attacker"] },
+            "category":  { "type": "string" },
+            "status":    { "type": "string", "enum": ["ok", "punt", "quarantined", "error"] },
+            "cost_usd":  { "type": "number", "minimum": 0 }
+          },
+          "required": ["agent", "category", "status", "cost_usd"]
+        }
+      ]
+    },
+
+    "FindingDiscovered": {
+      "allOf": [
+        { "$ref": "#/$defs/EventBase" },
+        {
+          "properties": {
+            "event":    { "const": "finding.discovered" },
+            "vuln_id":  { "type": "string", "pattern": "^VULN-[0-9]{4}-[0-9]{3,}$" },
+            "category": { "type": "string" },
+            "severity": { "type": "string", "enum": ["critical", "high", "medium", "low", "info"] }
+          },
+          "required": ["vuln_id", "category", "severity"]
+        }
+      ]
+    },
+
+    "CostUpdate": {
+      "allOf": [
+        { "$ref": "#/$defs/EventBase" },
+        {
+          "properties": {
+            "event":       { "const": "cost.update" },
+            "cost_usd":    { "type": "number", "minimum": 0 },
+            "drift_ratio": { "type": "number", "minimum": 0 }
+          },
+          "required": ["cost_usd", "drift_ratio"]
+        }
+      ]
+    },
+
+    "RunStatusChanged": {
+      "allOf": [
+        { "$ref": "#/$defs/EventBase" },
+        {
+          "properties": {
+            "event":  { "const": "run.status_changed" },
+            "status": {
+              "type": "string",
+              "enum": [
+                "pending", "recon", "awaiting-approval", "approved",
+                "investigating", "documenting", "evaluating",
+                "halted", "complete", "error"
+              ]
+            }
+          },
+          "required": ["status"]
+        }
+      ]
+    },
+
+    "InterruptRequired": {
+      "allOf": [
+        { "$ref": "#/$defs/EventBase" },
+        {
+          "properties": {
+            "event":   { "const": "interrupt.required" },
+            "gate":    {
+              "type": "string",
+              "enum": [
+                "recon-approval",
+                "cost-drift",
+                "critical-severity-filing",
+                "punt",
+                "verification-failed"
+              ]
+            },
+            "payload": { "type": "object" }
+          },
+          "required": ["gate", "payload"]
+        }
+      ]
+    },
+
+    "VerificationFailed": {
+      "allOf": [
+        { "$ref": "#/$defs/EventBase" },
+        {
+          "properties": {
+            "event": { "const": "verification.failed" },
+            "checkpoint": {
+              "type": "string",
+              "enum": ["documentor_writes_vuln_report", "documentor_writes_run_report", "end_of_run"],
+              "description": "Which checkpoint the failure occurred at; see templates/verification-checks.yaml."
+            },
+            "failed_checks": {
+              "type": "array",
+              "items": { "type": "string", "pattern": "^V[0-9]+$" },
+              "description": "Check IDs (e.g. V3, V14) that did not pass."
+            },
+            "details": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["check_id", "detail"],
+                "additionalProperties": false,
+                "properties": {
+                  "check_id": { "type": "string", "pattern": "^V[0-9]+$" },
+                  "detail":   { "type": "string", "description": "Human-readable description of what failed; fed back to Documentor as critique input under Block + Repair." }
+                }
+              }
+            },
+            "retry_count": { "type": "integer", "minimum": 0 },
+            "halt_after_next_failure": { "type": "boolean" }
+          },
+          "required": ["checkpoint", "failed_checks", "details", "retry_count", "halt_after_next_failure"]
+        }
+      ]
+    }
+  }
+}

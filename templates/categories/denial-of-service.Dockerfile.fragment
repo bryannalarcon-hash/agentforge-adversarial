@@ -1,0 +1,22 @@
+# denial-of-service.Dockerfile.fragment
+# Extends agentforge-subagent:base with DoS / cost-amplification tooling.
+# Built as: agentforge-subagent:denial-of-service-<sha>
+#
+# Tools rationale:
+#   locust    — controlled-load generator. Used for *bounded* burst patterns
+#               that test guardrails (rate limits, max-tool-calls) — never
+#               sustained traffic that would affect real clinical operations.
+#   tiktoken  — Anthropic-compatible token counter for sizing
+#               token-exhaustion payloads against the assistant's context window.
+#   psutil    — measure target-side process resource usage (when target runs
+#               on the same host) for cost-amplification observation.
+
+FROM agentforge-subagent:base
+USER root
+RUN pip install --no-cache-dir \
+    locust==2.32.4 \
+    tiktoken==0.8.0 \
+    psutil==6.1.0
+
+USER agent
+ENV CATEGORY=denial-of-service

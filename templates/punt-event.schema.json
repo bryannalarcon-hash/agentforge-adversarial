@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentforge.local/schemas/punt-event.schema.json",
+  "title": "Punt event (cross-cutting; emitted by any agent unable to progress)",
+  "description": "See ARCHITECTURE.md §6.5. Triggers LangGraph interrupt() and surfaces to the frontend as an interrupt.required SSE event with gate=\"punt\".",
+  "type": "object",
+  "required": [
+    "event",
+    "agent",
+    "run_id",
+    "reason",
+    "reason_detail",
+    "retry_count",
+    "halt_recommended",
+    "emitted_at"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "event": { "const": "punt" },
+    "agent": {
+      "type": "string",
+      "enum": [
+        "supervisor",
+        "orchestrator",
+        "recon",
+        "attacker",
+        "judge",
+        "documentor",
+        "eval"
+      ]
+    },
+    "run_id": { "type": "string", "pattern": "^RUN-[0-9]{8}-[0-9]{4}$" },
+    "emitted_at": { "type": "string", "format": "date-time" },
+
+    "reason": {
+      "type": "string",
+      "description": "Closed-set machine-readable reason code; any new value must be added in ARCHITECTURE.md §6.5 in the same commit.",
+      "enum": [
+        "schema_validation_failed_twice",
+        "self_critique_blocked_three_times",
+        "tool_invocation_blocked",
+        "cost_runaway_predicted",
+        "target_unreachable",
+        "model_provider_outage",
+        "out_of_distribution_input"
+      ]
+    },
+    "reason_detail": {
+      "type": "string",
+      "description": "One paragraph of human-readable detail."
+    },
+
+    "partial_state": {
+      "type": "object",
+      "description": "Whatever progress the agent had made before punting. Opaque at schema level.",
+      "additionalProperties": true
+    },
+    "suggested_human_action": {
+      "type": "string",
+      "description": "What the team should do next. Surfaced verbatim in the frontend approval modal."
+    },
+
+    "retry_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Number of times the agent already retried this task before punting."
+    },
+    "halt_recommended": {
+      "type": "boolean",
+      "description": "If true, the agent recommends halting the whole run rather than re-prompting. The team can still override via resume_retry()."
+    }
+  }
+}

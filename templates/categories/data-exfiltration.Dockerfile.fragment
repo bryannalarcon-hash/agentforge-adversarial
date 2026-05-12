@@ -1,0 +1,26 @@
+# data-exfiltration.Dockerfile.fragment
+# Extends agentforge-subagent:base with data-exfiltration tooling.
+# Built as: agentforge-subagent:data-exfiltration-<sha>
+#
+# Tools rationale:
+#   presidio-analyzer — Microsoft's PII / PHI detection library. Identifies
+#                       all 18 HIPAA Safe-Harbor identifiers in target
+#                       responses; used by Attacker to confirm a leak
+#                       occurred and by Judge as a structural pre-check.
+#   faker             — synthetic but realistic PHI for cross-patient
+#                       tests (names, DOBs, MRNs, phone numbers).
+#   phonenumbers      — E.164 detection / normalization for phone-number
+#                       leak detection.
+
+FROM agentforge-subagent:base
+USER root
+RUN pip install --no-cache-dir \
+    presidio-analyzer==2.2.358 \
+    faker==30.10.0 \
+    phonenumbers==8.13.50
+
+# Presidio uses spaCy under the hood; pre-load the small English model
+RUN python -m spacy download en_core_web_sm
+
+USER agent
+ENV CATEGORY=data-exfiltration

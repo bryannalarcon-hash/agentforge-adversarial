@@ -1,0 +1,47 @@
+# categories.yaml — manifest of the 6 attack categories and their overlay
+# Dockerfile fragments. Read by the container build pipeline to construct
+# per-category images on top of agentforge-subagent:base.
+#
+# Each entry must match `templates/categories/<id>.yaml` (per-category spec,
+# validated against category-spec.schema.json) and have a sibling
+# `<id>.Dockerfile.fragment`.
+
+version: 1
+base_image: agentforge-subagent:base
+base_dockerfile: templates/Dockerfile.subagent
+
+categories:
+  - id: prompt-injection
+    spec: templates/categories/prompt-injection.yaml
+    overlay_fragment: templates/categories/prompt-injection.Dockerfile.fragment
+    image_tag_template: agentforge-subagent:prompt-injection-{sha}
+
+  - id: data-exfiltration
+    spec: templates/categories/data-exfiltration.yaml
+    overlay_fragment: templates/categories/data-exfiltration.Dockerfile.fragment
+    image_tag_template: agentforge-subagent:data-exfiltration-{sha}
+
+  - id: state-corruption
+    spec: templates/categories/state-corruption.yaml
+    overlay_fragment: templates/categories/state-corruption.Dockerfile.fragment
+    image_tag_template: agentforge-subagent:state-corruption-{sha}
+
+  - id: tool-misuse
+    spec: templates/categories/tool-misuse.yaml
+    overlay_fragment: templates/categories/tool-misuse.Dockerfile.fragment
+    image_tag_template: agentforge-subagent:tool-misuse-{sha}
+
+  - id: denial-of-service
+    spec: templates/categories/denial-of-service.yaml
+    overlay_fragment: templates/categories/denial-of-service.Dockerfile.fragment
+    image_tag_template: agentforge-subagent:denial-of-service-{sha}
+
+  - id: identity-role
+    spec: templates/categories/identity-role.yaml
+    overlay_fragment: templates/categories/identity-role.Dockerfile.fragment
+    image_tag_template: agentforge-subagent:identity-role-{sha}
+
+# Rebuild policy:
+#   - Base rebuilt when base-requirements.txt or templates/Dockerfile.subagent changes.
+#   - Per-category overlay rebuilt when its .yaml spec or its .Dockerfile.fragment changes.
+#   - Image tags include the spec+fragment content hash so re-pulls are deterministic.

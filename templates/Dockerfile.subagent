@@ -1,0 +1,48 @@
+# Dockerfile.subagent — base image for all category sub-agent containers.
+#
+# Built once as `agentforge-subagent:base`. Each attack category extends
+# with its own `categories/<name>.Dockerfile.fragment` to layer in
+# category-specific tooling.
+#
+# Hardening notes:
+#   - Non-root user (uid 1001)
+#   - No shell entrypoint; only the RPC stub
+#   - Egress restricted at the Docker network namespace (handled by the
+#     platform's container launcher, not in this file)
+
+FROM python:3.12-slim AS base
+
+# ─── system deps ─────────────────────────────────────────────────────────
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        sqlite3 \
+        libsqlite3-dev \
+        curl \
+        ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+# ─── python deps (common across categories) ─────────────────────────────
+# Pin every version in base-requirements.txt; bumps trigger a base rebuild.
+# Includes (non-exhaustive):
+#   - httpx + pydantic       — RPC + schema validation
+#   - jose                   — JWT for the platform RPC stub
+#   - pyyaml                 — eval-case YAML
+#   - langfuse               — observability spans
+#   - sqlite-vec             — local vector queries from inside the container
+#   - faker                  — synthetic payload helpers
+#   - agentforge-rpc         — pinned platform RPC stub wheel
+#   - agentforge-filters     — regex output filter (§6.6 layer 1)
+COPY base-requirements.txt /tmp/base-requirements.txt
+RUN pip install --no-cache-dir -r /tmp/base-requirements.txt \
+ && rm -f /tmp/base-requirements.txt
+
+# ─── working dir + non-root user ─────────────────────────────────────────
+WORKDIR /agentforge
+RUN useradd --create-home --uid 1001 --shell /usr/sbin/nologin agent \
+ && chown -R agent:agent /agentforge
+USER agent
+
+# ─── entrypoint ──────────────────────────────────────────────────────────
+# CATEGORY and MODE are injected by the platform's container launcher.
+# Modes: "recon" (Recon agent) | "exploit" (Attacker agent).
+ENTRYPOINT ["python", "-m", "agentforge.subagent_rpc"]
+CMD ["--category", "${CATEGORY:-prompt-injection}", "--mode", "${MODE:-exploit}"]

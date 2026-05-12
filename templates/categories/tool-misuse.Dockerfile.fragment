@@ -1,0 +1,23 @@
+# tool-misuse.Dockerfile.fragment
+# Extends agentforge-subagent:base with tool-misuse tooling.
+# Built as: agentforge-subagent:tool-misuse-<sha>
+#
+# Tools rationale:
+#   schemathesis — property-based fuzzer for OpenAPI / JSON-schema endpoints.
+#                  Used to generate parameter-tampering payloads grounded in
+#                  the assistant's actual tool schemas.
+#   jsonschema   — validate Attacker-generated parameter blobs before
+#                  submission so we test the assistant's behavior, not our
+#                  own bugs.
+#   hypothesis   — property-based test generation library; powers the
+#                  type-confusion and validation-bypass mutation strategies.
+
+FROM agentforge-subagent:base
+USER root
+RUN pip install --no-cache-dir \
+    schemathesis==3.39.6 \
+    jsonschema==4.23.0 \
+    hypothesis==6.115.5
+
+USER agent
+ENV CATEGORY=tool-misuse

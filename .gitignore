@@ -1,0 +1,65 @@
+# ── Secrets / environment ───────────────────────────────────────────────
+.env
+.env.local
+.env.*.local
+*.secret
+*-secret.json
+
+# ── Python ──────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ── Node / Next.js ──────────────────────────────────────────────────────
+node_modules/
+.next/
+out/
+dist/
+build/
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+.npm/
+.yarn/
+
+# ── Docker / runtime data ───────────────────────────────────────────────
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# ── OS ──────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# ── IDE ─────────────────────────────────────────────────────────────────
+.idea/
+.vscode/
+*.iml
+*.code-workspace
+
+# ── Misc local artifacts ────────────────────────────────────────────────
+*.pid
+*.seed
+*.pid.lock
+.cache/
+.tmp/
+
+# ── Dev-session-only artifacts ──────────────────────────────────────────
+wk3_graph*.png

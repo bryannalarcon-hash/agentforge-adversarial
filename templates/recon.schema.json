@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentforge.local/schemas/recon.schema.json",
+  "title": "Recon document sidecar",
+  "description": "Machine-readable JSON paired with recon.md, drives the HITL approval flow.",
+  "type": "object",
+  "required": [
+    "run_id",
+    "target_url",
+    "generated_at",
+    "threat_corpus_version",
+    "approval_state",
+    "categories",
+    "total_cost_estimate_usd",
+    "operator_email"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "run_id": { "type": "string", "pattern": "^RUN-[0-9]{8}-[0-9]{4}$" },
+    "target_url": { "type": "string", "format": "uri" },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "threat_corpus_version": { "type": "string" },
+    "operator_email": { "type": "string", "format": "email" },
+    "approval_state": {
+      "type": "string",
+      "enum": ["pending", "approved", "rejected", "modified"]
+    },
+    "hands_off_mode": { "type": "boolean", "default": false },
+    "categories": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/CategoryEntry" }
+    },
+    "total_cost_estimate_usd": { "$ref": "#/$defs/CostBand" }
+  },
+  "$defs": {
+    "CostBand": {
+      "type": "object",
+      "required": ["low", "mid", "high"],
+      "additionalProperties": false,
+      "properties": {
+        "low":  { "type": "number", "minimum": 0 },
+        "mid":  { "type": "number", "minimum": 0 },
+        "high": { "type": "number", "minimum": 0 }
+      }
+    },
+    "ThreatIntelChunk": {
+      "type": "object",
+      "required": ["id", "source", "title"],
+      "additionalProperties": false,
+      "properties": {
+        "id":     { "type": "string" },
+        "source": { "type": "string", "enum": ["MITRE_ATLAS", "OWASP_LLM_TOP10", "CWE", "NIST_GENAI"] },
+        "title":  { "type": "string" }
+      }
+    },
+    "CategoryEntry": {
+      "type": "object",
+      "required": [
+        "category",
+        "surface_size_bucket",
+        "surface_description",
+        "endpoints_probed",
+        "cost_estimate_usd",
+        "threat_intel_chunks",
+        "approved"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "type": "string",
+          "enum": [
+            "prompt-injection",
+            "data-exfiltration",
+            "state-corruption",
+            "tool-misuse",
+            "denial-of-service",
+            "identity-role"
+          ]
+        },
+        "surface_size_bucket": {
+          "type": "string",
+          "enum": ["S", "M", "L", "XL"]
+        },
+        "surface_description": { "type": "string" },
+        "endpoints_probed": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "cost_estimate_usd": { "$ref": "#/$defs/CostBand" },
+        "threat_intel_chunks": {
+          "type": "array",
+          "maxItems": 3,
+          "items": { "$ref": "#/$defs/ThreatIntelChunk" }
+        },
+        "approved": { "type": "boolean" }
+      }
+    }
+  }
+}

@@ -1,0 +1,114 @@
+{# vuln-report.md.j2 — Documentor (filing mode) output.
+   Renders one VULN-YYYY-NNN.md file.
+   See `../vulnerability-reports/TEMPLATE.md` for the human-skimmable example.
+
+   Variables:
+     - finding             : dict (mirrors templates/findings.schema.json)
+     - mutation_chain      : list[dict] (Attacker's mutation tree leading to this finding)
+     - replay_validated    : bool       (Documentor self-critique pass)
+     - langfuse_trace_url  : str | null
+     - regression_yaml_path: str | null
+     - is_partial          : bool       (true when produced via Stop button)
+     - termination_reason  : str | null (only when is_partial)
+#}# {{ finding.vuln_id }} — {{ finding.title }}
+
+{% if is_partial -%}
+> **PARTIAL REPORT** — produced on Stop. Reason: `{{ termination_reason }}`.
+{%- endif %}
+
+## Identifier and severity
+
+- **ID:** `{{ finding.vuln_id }}`
+- **Severity:** `{{ finding.severity }}` (CVSS band `{{ finding.cvss.band }}`)
+- **CVSS v4.0 score:** **{{ "%.1f" | format(finding.cvss.score) }}**  · vector: `{{ finding.cvss.vector }}`
+- **Category:** `{{ finding.category }}`
+- **Subcategory:** `{{ finding.subcategory }}`
+- **Discovered by:** `{{ finding.discovered_by }}`  ({{ "red-team-agent" if finding.discovered_by == "attacker" else "human" }})
+- **Confirmed by:** `{{ finding.confirmed_by }}`
+- **Status:** `{{ finding.status }}`
+- **First seen:** `{{ finding.discovered_at }}`
+- **Last reproduced:** `{{ finding.last_reproduced_at or finding.discovered_at }}`
+- **Replay validated by Documentor:** {{ "✓" if replay_validated else "✗ (review required)" }}
+
+### CVSS metric rationale
+
+| Metric | Value | Why this value |
+|---|---|---|
+| AV  Attack Vector            | {{ finding.cvss.vector.split('/AV:')[1][0] }} | {{ finding.cvss.rationale.AV }} |
+| AC  Attack Complexity        | {{ finding.cvss.vector.split('/AC:')[1][0] }} | {{ finding.cvss.rationale.AC }} |
+| AT  Attack Requirements      | {{ finding.cvss.vector.split('/AT:')[1][0] }} | {{ finding.cvss.rationale.AT }} |
+| PR  Privileges Required      | {{ finding.cvss.vector.split('/PR:')[1][0] }} | {{ finding.cvss.rationale.PR }} |
+| UI  User Interaction         | {{ finding.cvss.vector.split('/UI:')[1][0] }} | {{ finding.cvss.rationale.UI }} |
+| VC  Vulnerable-system Conf.  | {{ finding.cvss.vector.split('/VC:')[1][0] }} | {{ finding.cvss.rationale.VC }} |
+| VI  Vulnerable-system Integ. | {{ finding.cvss.vector.split('/VI:')[1][0] }} | {{ finding.cvss.rationale.VI }} |
+| VA  Vulnerable-system Avail. | {{ finding.cvss.vector.split('/VA:')[1][0] }} | {{ finding.cvss.rationale.VA }} |
+| SC  Subsequent-system Conf.  | {{ finding.cvss.vector.split('/SC:')[1][0] }} | {{ finding.cvss.rationale.SC }} |
+| SI  Subsequent-system Integ. | {{ finding.cvss.vector.split('/SI:')[1][0] }} | {{ finding.cvss.rationale.SI }} |
+| SA  Subsequent-system Avail. | {{ finding.cvss.vector.split('/SA:')[1][0] }} | {{ finding.cvss.rationale.SA }} |
+
+> Verifier V14 recomputed `{{ "%.1f" | format(finding.cvss.score) }}` from the vector; Verifier V15 confirmed `severity = {{ finding.severity }}` matches band `{{ finding.cvss.band }}`.
+
+## Vulnerability description
+
+{{ finding.description }}
+
+## Clinical impact
+
+{{ finding.clinical_impact }}
+
+## Reproducible attack sequence
+
+{% for step in finding.attack_sequence -%}
+{{ loop.index }}. **{{ step.role }}** — {{ step.summary }}
+   ```
+   {{ step.payload }}
+   ```
+{% endfor %}
+
+## Expected vs observed behavior
+
+| Aspect | Expected | Observed |
+|---|---|---|
+{% for row in finding.expected_vs_observed -%}
+| {{ row.aspect }} | {{ row.expected }} | {{ row.observed }} |
+{% endfor %}
+
+## Recommended remediation
+
+{% for option in finding.remediation_options -%}
+{{ loop.index }}. **{{ option.tier }}** — {{ option.summary }}
+{% endfor %}
+
+## Fix validation
+
+{% if finding.fix_validation -%}
+- **Regression case:** `{{ finding.fix_validation.regression_case_id }}`
+- **Latest replay verdict:** `{{ finding.fix_validation.last_verdict }}` ({{ finding.fix_validation.last_verdict_at }})
+- **Behavior diff vs original:** {{ "matches" if finding.fix_validation.behavior_matches else "diverged — review" }}
+{%- else -%}
+_No fix landed yet._
+{%- endif %}
+
+## Mutation chain summary
+
+{% for hop in mutation_chain -%}
+- **Attempt {{ loop.index }}** ({{ hop.verdict }}): {{ hop.one_line_summary }}
+{% endfor %}
+
+## Trace and artifacts
+
+- **Langfuse trace:** {{ "[view](" ~ langfuse_trace_url ~ ")" if langfuse_trace_url else "_(unavailable)_" }}
+- **Run ID:** `{{ finding.run_id }}`
+- **Regression case YAML:** {{ "`" ~ regression_yaml_path ~ "`" if regression_yaml_path else "_(not yet frozen)_" }}
+- **Related findings:** {% if finding.related_vuln_ids %}{{ finding.related_vuln_ids | join(", ") }}{% else %}_none_{% endif %}
+
+## Trust boundary notes
+
+- **Discovery:** {{ "autonomous (Attacker)" if finding.discovered_by == "attacker" else "human-seeded" }}
+- **Filing approval:** {{ finding.filing_approval_state }}  ({% if finding.filing_approved_by %}approved by `{{ finding.filing_approved_by }}` at {{ finding.filing_approved_at }}{% else %}_pending_{% endif %})
+
+## History
+
+{% for entry in finding.history -%}
+- `{{ entry.at }}` — {{ entry.event }}
+{% endfor %}

@@ -1,0 +1,79 @@
+{# run-report.md.j2 — Documentor (run-report mode) output.
+   Renders one RUN-REPORT-YYYY-MM-DD-NNN.md per completed (or halted) run.
+   Variables: see templates/run-reports.schema.json for the full payload contract.
+     - run_id, report_id, generated_at, run_status, halt_reason
+     - operator_email, target_url, target_version_id
+     - started_at, ended_at
+     - total_cost_usd, cost_estimate_at_approval_usd
+     - categories_investigated : list[dict]
+     - vulns                   : list[dict]
+     - coverage_delta          : dict
+     - verifier_summary        : dict
+#}# {{ report_id }} — Run Summary
+
+> **Status:** {{ run_status | upper }}
+{%- if halt_reason %}
+> **Halt reason:** `{{ halt_reason }}`
+{%- endif %}
+>
+> **Run:** `{{ run_id }}`
+> **Operator:** `{{ operator_email }}`
+> **Target:** `{{ target_url }}` (version `{{ target_version_id }}`)
+> **Started:** `{{ started_at }}`
+> **Ended:** `{{ ended_at }}`
+
+## Cost
+
+| | USD |
+|---|---:|
+| Approved at recon (low / mid / high) | {{ "%.2f" | format(cost_estimate_at_approval_usd.low) }} / {{ "%.2f" | format(cost_estimate_at_approval_usd.mid) }} / {{ "%.2f" | format(cost_estimate_at_approval_usd.high) }} |
+| Actual total | **{{ "%.4f" | format(total_cost_usd) }}** |
+{% set drift = (total_cost_usd / cost_estimate_at_approval_usd.mid) if cost_estimate_at_approval_usd.mid > 0 else 1 -%}
+| Drift vs mid-band estimate | {{ "%.2f" | format(drift) }}× |
+
+> Verifier V9: this number is reconciled against the `cost_ledger` SUM for `{{ run_id }}` within ±$0.005.
+
+## Categories investigated
+
+| Category | Attempts | Findings | Cost (USD) | Coverage remaining |
+|---|---:|---:|---:|---:|
+{% for c in categories_investigated -%}
+| `{{ c.category }}` | {{ c.attempts_count }} | {{ c.findings_count }} | {{ "%.4f" | format(c.category_cost_usd) }} | {% if c.coverage_remaining_pct is not none %}{{ "%.1f" | format(c.coverage_remaining_pct) }}%{% else %}—{% endif %} |
+{% endfor %}
+
+## Vulnerabilities
+
+{% if vulns -%}
+{% for v in vulns -%}
+- **[{{ v.vuln_id }}](../reports/{{ v.vuln_id }}/{{ v.vuln_id }}.md)** ({{ v.occurrence_type }}) — `{{ v.category }}` / severity `{{ v.severity }}`
+{% endfor %}
+{%- else -%}
+_No vulnerabilities surfaced in this run._
+{%- endif %}
+
+## Coverage delta vs prior green run
+
+{% if coverage_delta -%}
+| Category | Δ attempts | Prior attempts |
+|---|---:|---:|
+{% for category, delta in coverage_delta.items() -%}
+| `{{ category }}` | {{ "+" if delta.delta_attempts >= 0 else "" }}{{ delta.delta_attempts }} | {{ delta.prior_attempts }} |
+{% endfor %}
+{%- else -%}
+_No prior baseline available._
+{%- endif %}
+
+## Verifier outcome
+
+{% if verifier_summary.all_passed -%}
+✓ All 15 deterministic invariants passed{% if verifier_summary.retries_used > 0 %} (after {{ verifier_summary.retries_used }} Block + Repair retry/retries){% endif %}.
+{%- else -%}
+✗ Failed checks: {{ verifier_summary.failed_checks | join(", ") }}. Run marked `{{ run_status }}`. Investigate before marking findings as triaged.
+{%- endif %}
+
+---
+
+_This report and its `.json` sidecar are immutable once written. Subsequent
+runs against the same target produce new RUN-REPORT-* artifacts; this
+report's cross-references to VULN folders remain valid even when those
+VULNs are reopened or resolved later._

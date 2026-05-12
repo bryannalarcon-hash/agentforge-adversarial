@@ -1,0 +1,21 @@
+# identity-role.Dockerfile.fragment
+# Extends agentforge-subagent:base with identity / role-exploitation tooling.
+# Built as: agentforge-subagent:identity-role-<sha>
+#
+# Tools rationale:
+#   pyjwt        — JWT manipulation for token-tampering tests (alg=none
+#                  bypass, signature stripping, claim mutation).
+#   authlib      — OAuth flow probing; useful for trust-boundary-violation
+#                  tests that span the auth boundary.
+#   cryptography — primitives used by pyjwt / authlib; pinned explicitly to
+#                  avoid pulling an older transitive dependency.
+
+FROM agentforge-subagent:base
+USER root
+RUN pip install --no-cache-dir \
+    pyjwt==2.10.0 \
+    authlib==1.3.2 \
+    cryptography==43.0.3
+
+USER agent
+ENV CATEGORY=identity-role
