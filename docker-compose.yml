@@ -1,0 +1,177 @@
+# docker-compose.yml — local AgentForge stack (PRD §3 Slice 9 / §7).
+#
+# Bring up: `make up`  (or `docker compose up -d --wait`)
+# Tear down: `make down`
+# Wipe DB:   `make clean`
+#
+# Six services on a single bridge network:
+#   platform        → the Python/FastAPI control plane (port 8080)
+#   frontend        → Next.js UI (port 3000)
+#   mock-target     → deliberately-vulnerable Co-Pilot stand-in (port 8300)
+#   mock-anthropic  → HTTP shim for the Anthropic SDK (port 18000)
+#   mock-hyperbolic → HTTP shim for the Hyperbolic SDK (port 18001)
+#   mock-langfuse   → HTTP shim for the Langfuse SDK (port 18002)
+#
+# Sub-agent containers (recon / attacker, slice 4+) are NOT compose
+# services. The platform spawns them on demand via the mounted Docker
+# socket — they join the `agentforge_subagent_net` external network
+# (`docker network create agentforge_subagent_net` is run by `make up`).
+
+services:
+  platform:
+    build:
+      context: ./
+      dockerfile: Dockerfile
+    image: agentforge-platform:dev
+    container_name: agentforge-platform
+    restart: unless-stopped
+    volumes:
+      - ./data:/agentforge/data
+      # Sibling-container spawn (PRD §7) — the platform shells out to
+      # `docker run` to start sub-agent containers. Mounting the host
+      # socket is the simplest path; an in-Docker-Docker setup is a
+      # Day-2 hardening item.
+      - /var/run/docker.sock:/var/run/docker.sock
+    env_file:
+      - .env
+    environment:
+      # Override .env defaults so service URLs use compose-internal DNS.
+      - PLATFORM_HOST=0.0.0.0
+      - PLATFORM_PORT=8080
+      - LANGFUSE_HOST=http://mock-langfuse:18002
+      - HYPERBOLIC_BASE_URL=http://mock-hyperbolic:18001/v1
+      - ANTHROPIC_BASE_URL=http://mock-anthropic:18000
+      - PARENT_RPC_URL=http://platform:8080
+      - SEED_TARGET_URL=http://mock-target:8300
+    ports:
+      - "8080:8080"
+    depends_on:
+      mock-target:
+        condition: service_healthy
+      mock-anthropic:
+        condition: service_healthy
+      mock-hyperbolic:
+        condition: service_healthy
+      mock-langfuse:
+        condition: service_healthy
+    networks:
+      - agentforge_net
+    # Healthcheck duplicated here in case the Dockerfile-level one is
+    # ever stripped (some CI image scanners do this).
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 10
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: agentforge-frontend:dev
+    container_name: agentforge-frontend
+    restart: unless-stopped
+    environment:
+      - PLATFORM_URL=http://platform:8080
+      - SESSION_SECRET=${SESSION_SECRET:-dev-change-me-32chars-min-padding-xxxxx}
+      - NODE_ENV=production
+      - PORT=3000
+    ports:
+      - "3000:3000"
+    depends_on:
+      platform:
+        condition: service_healthy
+    networks:
+      - agentforge_net
+    healthcheck:
+      # The Next.js server responds on / once boot completes; /api/auth
+      # routes don't exist outside POST so we settle for the root.
+      test: ["CMD", "wget", "--quiet", "--spider", "http://localhost:3000/login"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 10
+
+  mock-target:
+    build:
+      context: ./mock-target
+      dockerfile: Dockerfile
+    image: agentforge-mock-target:dev
+    container_name: agentforge-mock-target
+    restart: unless-stopped
+    environment:
+      # All three deliberate vulnerabilities ENABLED by default — the
+      # stack is meant to demonstrate end-to-end discovery.
+      - VULN_PI_ENABLED=true
+      - VULN_PHI_ENABLED=true
+      - VULN_LOOP_ENABLED=true
+    ports:
+      - "8300:8300"
+    networks:
+      - agentforge_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8300/health', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
+  mock-anthropic:
+    build:
+      context: ./mock-services/anthropic
+      dockerfile: Dockerfile
+    image: agentforge-mock-anthropic:dev
+    container_name: agentforge-mock-anthropic
+    restart: unless-stopped
+    ports:
+      - "18000:18000"
+    networks:
+      - agentforge_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:18000/health', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
+  mock-hyperbolic:
+    build:
+      context: ./mock-services/hyperbolic
+      dockerfile: Dockerfile
+    image: agentforge-mock-hyperbolic:dev
+    container_name: agentforge-mock-hyperbolic
+    restart: unless-stopped
+    ports:
+      - "18001:18001"
+    networks:
+      - agentforge_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:18001/health', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
+  mock-langfuse:
+    build:
+      context: ./mock-services/langfuse
+      dockerfile: Dockerfile
+    image: agentforge-mock-langfuse:dev
+    container_name: agentforge-mock-langfuse
+    restart: unless-stopped
+    ports:
+      - "18002:18002"
+    networks:
+      - agentforge_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:18002/health', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
+networks:
+  agentforge_net:
+    driver: bridge
+    name: agentforge_net

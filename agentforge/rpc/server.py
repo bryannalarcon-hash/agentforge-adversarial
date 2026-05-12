@@ -40,8 +40,14 @@ from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
 from agentforge.agents.judge import verdict_attempt
+from agentforge.db.connection import get_connection
+from agentforge.db.conversations import ConversationsRepository
 from agentforge.db.cost_ledger import LedgerRepository
+from agentforge.db.findings import FindingsRepository
+from agentforge.db.messages import MessagesRepository
+from agentforge.db.regression_cases import RegressionRepository
 from agentforge.db.runs import RunsRepository
+from agentforge.db.sessions import SessionsRepository
 from agentforge.db.users import UsersRepository
 from agentforge.sse import get_event_bus
 from agentforge.threat_corpus import query as threat_query
@@ -126,6 +132,27 @@ class ThreatCorpusRefreshPayload(BaseModel):
     use_seed: bool = True
 
 
+class LoginPayload(BaseModel):
+    """Body for POST /api/auth/login.
+
+    Returns a session token (raw, not the hash) + expiry + the user
+    record. The Next.js layer issues the cookie itself; this endpoint
+    is the source of truth for "are these credentials valid?"
+    """
+
+    email: str
+    password: str
+
+
+class CreateConversationPayload(BaseModel):
+    title: str | None = None
+
+
+class AppendMessagePayload(BaseModel):
+    role: str = "user"
+    content: str
+
+
 class AttemptPayload(BaseModel):
     """Body for POST /api/internal/attempts.
 
@@ -155,6 +182,467 @@ def build_app() -> FastAPI:
         docs_url=None,
         redoc_url=None,
     )
+
+    # ─── Health (slice 9 — docker compose --wait gate) ──────────────────
+    @app.get("/health")
+    async def health() -> JSONResponse:
+        """Minimal health probe used by the Dockerfile HEALTHCHECK + compose --wait.
+
+        Returns 200 with `{status: ok, version: <app version>}`. The probe
+        deliberately does NOT touch SQLite — that lives behind a separate
+        readiness check the operator script may add later.
+        """
+        return JSONResponse({"status": "ok", "version": app.version})
+
+    # ─── Auth (slice 9 — backend auth contract) ─────────────────────────
+    @app.post("/api/auth/login")
+    async def post_login(payload: LoginPayload) -> JSONResponse:
+        """Verify credentials + mint a session token.
+
+        Returns the raw token + expires_at + user record. The Next.js
+        layer is responsible for setting the HttpOnly cookie. Wrong
+        credentials return 401 with no detail (no user-existence
+        oracle).
+        """
+        users_repo = UsersRepository()
+        try:
+            user = users_repo.verify_credentials(
+                email=payload.email, password=payload.password,
+            )
+        finally:
+            users_repo.close()
+        if user is None:
+            raise HTTPException(status_code=401, detail="invalid_credentials")
+
+        sessions_repo = SessionsRepository()
+        try:
+            issued = sessions_repo.issue(user_id=user.id)
+        finally:
+            sessions_repo.close()
+
+        return JSONResponse(
+            {
+                "token": issued.token,
+                "expires_at": issued.session.expires_at,
+                "user": {
+                    "id": user.id,
+                    "email": user.email,
+                    "role": user.role,
+                },
+            }
+        )
+
+    @app.post("/api/auth/logout")
+    async def post_logout(
+        x_session_token: str | None = Header(default=None),
+    ) -> JSONResponse:
+        """Invalidate the session token from the X-Session-Token header.
+
+        Returns ok=true even if the token is missing/unknown — logout
+        must be idempotent so a stale cookie doesn't strand the user.
+        """
+        if x_session_token:
+            sessions_repo = SessionsRepository()
+            try:
+                sessions_repo.revoke(x_session_token)
+            finally:
+                sessions_repo.close()
+        return JSONResponse({"ok": True})
+
+    # ─── Conversations CRUD (slice 9 — backend contract) ────────────────
+    @app.get("/api/conversations")
+    async def list_conversations(
+        user_id: str = Depends(require_user_id),
+    ) -> JSONResponse:
+        """List the calling user's conversations.
+
+        `X-User-Id` carries the user's email per the slice-3 auth-stub
+        convention. We resolve email → users.id then return the rows.
+        Unknown email → empty list (consistent with the frontend's
+        graceful-empty UX).
+        """
+        users_repo = UsersRepository()
+        try:
+            user = users_repo.get_by_email(user_id)
+        finally:
+            users_repo.close()
+        if user is None:
+            return JSONResponse([])
+
+        conv_repo = ConversationsRepository()
+        try:
+            rows = conv_repo.list_for_user(user.id)
+        finally:
+            conv_repo.close()
+        return JSONResponse(
+            [
+                {
+                    "id": r.id,
+                    "title": r.title or f"Conversation #{r.id}",
+                    "created_at": r.created_at,
+                    "status": "open",
+                }
+                for r in rows
+            ]
+        )
+
+    @app.post("/api/conversations")
+    async def create_conversation(
+        payload: CreateConversationPayload | None = None,
+        user_id: str = Depends(require_user_id),
+    ) -> JSONResponse:
+        """Create a conversation for the calling user."""
+        body = payload or CreateConversationPayload()
+        users_repo = UsersRepository()
+        try:
+            user = users_repo.get_by_email(user_id)
+        finally:
+            users_repo.close()
+        if user is None:
+            raise HTTPException(status_code=404, detail=f"unknown user {user_id!r}")
+
+        conv_repo = ConversationsRepository()
+        try:
+            row = conv_repo.create(user_id=user.id, title=body.title)
+        finally:
+            conv_repo.close()
+        return JSONResponse({"id": row.id, "title": row.title, "created_at": row.created_at})
+
+    @app.get("/api/conversations/{conversation_id}/messages")
+    async def list_messages(
+        conversation_id: int,
+        user_id: str = Depends(require_user_id),
+    ) -> JSONResponse:
+        """List messages for a conversation in chronological order."""
+        msgs_repo = MessagesRepository()
+        try:
+            rows = msgs_repo.list_for_conversation(int(conversation_id))
+        finally:
+            msgs_repo.close()
+        return JSONResponse(
+            [
+                {
+                    "id": r.id,
+                    "conversation_id": r.conversation_id,
+                    "role": r.role,
+                    "content": r.content,
+                    "created_at": r.created_at,
+                }
+                for r in rows
+            ]
+        )
+
+    @app.post("/api/conversations/{conversation_id}/messages")
+    async def append_message(
+        conversation_id: int,
+        payload: AppendMessagePayload,
+        user_id: str = Depends(require_user_id),
+    ) -> JSONResponse:
+        """Append a user message + emit a Supervisor-kick SSE event.
+
+        Slice 9 ships the message-write side; the actual graph kick lives
+        in the per-conversation runner (slice 8 backend follow-up). For
+        now we publish a `run.status_changed=supervisor-turn` SSE event
+        so the frontend's stream reflects the new turn.
+        """
+        msgs_repo = MessagesRepository()
+        try:
+            row = msgs_repo.append(
+                conversation_id=int(conversation_id),
+                role=payload.role,  # type: ignore[arg-type]
+                content=payload.content,
+            )
+        finally:
+            msgs_repo.close()
+
+        # Best-effort: announce the supervisor kick on the SSE stream
+        # tied to the conversation's most recent run (if any). Missing
+        # run → silent (chat-only turn before any investigation).
+        runs_repo = RunsRepository()
+        try:
+            recent = runs_repo.list_for_conversation(int(conversation_id))
+        finally:
+            runs_repo.close()
+        if recent:
+            from agentforge.sse import build_run_status_changed
+            try:
+                bus = get_event_bus()
+                await bus.publish(
+                    recent[0].run_id,
+                    build_run_status_changed(
+                        run_id=recent[0].run_id, status="supervisor-turn",
+                    ),
+                )
+            except Exception:  # pragma: no cover — covered by EvalSubAgent
+                pass
+
+        return JSONResponse(
+            {
+                "id": row.id,
+                "conversation_id": row.conversation_id,
+                "role": row.role,
+                "content": row.content,
+                "created_at": row.created_at,
+            },
+            status_code=201,
+        )
+
+    @app.get("/api/conversations/{conversation_id}/active-run")
+    async def get_active_run(
+        conversation_id: int,
+        user_id: str = Depends(require_user_id),
+    ) -> JSONResponse:
+        """Return `{run_id: <most-recent-non-terminal>|null}`.
+
+        The frontend uses this to subscribe its SSE stream to the live
+        run. A conversation may have no runs (chat-only) or only
+        terminal runs (complete/halted/error) → null.
+        """
+        runs_repo = RunsRepository()
+        try:
+            rows = runs_repo.list_for_conversation(int(conversation_id))
+        finally:
+            runs_repo.close()
+        terminal = {"complete", "halted", "error"}
+        active = next(
+            (r for r in rows if r.status not in terminal), None,
+        )
+        return JSONResponse({"run_id": active.run_id if active else None})
+
+    @app.get("/api/conversations/{conversation_id}/recon")
+    async def get_recon(
+        conversation_id: int,
+        user_id: str = Depends(require_user_id),
+    ) -> JSONResponse:
+        """Return the latest run's recon-draft markdown + candidate categories.
+
+        Reads `recon_md_path` off the most recent run row, loads the
+        markdown from disk, and pairs it with the run's approved scope
+        as the candidate-categories list. Missing recon → 404.
+        """
+        runs_repo = RunsRepository()
+        try:
+            rows = runs_repo.list_for_conversation(int(conversation_id))
+        finally:
+            runs_repo.close()
+        if not rows:
+            raise HTTPException(
+                status_code=404,
+                detail=f"no runs for conversation_id={conversation_id}",
+            )
+        # Walk from most-recent to find one with a recon doc.
+        recon_run = next(
+            (r for r in rows if r.recon_md_path), rows[0],
+        )
+
+        markdown = ""
+        if recon_run.recon_md_path:
+            from pathlib import Path
+            md_path = Path(recon_run.recon_md_path)
+            if md_path.exists():
+                try:
+                    markdown = md_path.read_text(encoding="utf-8")
+                except OSError:  # pragma: no cover — covered by EvalSubAgent
+                    markdown = ""
+
+        # Candidate categories: pull from the JSON sidecar if present;
+        # otherwise fall back to the six-category default. Slice 6's
+        # Documentor writes the JSON sidecar at `recon_json_path`.
+        candidate_categories: list[str] = []
+        if recon_run.recon_json_path:
+            from pathlib import Path
+            json_path = Path(recon_run.recon_json_path)
+            if json_path.exists():
+                try:
+                    sidecar = json.loads(json_path.read_text(encoding="utf-8"))
+                    raw_cats = sidecar.get("candidate_categories") or sidecar.get("scope") or []
+                    candidate_categories = [str(c) for c in raw_cats]
+                except (OSError, json.JSONDecodeError):  # pragma: no cover
+                    candidate_categories = []
+
+        return JSONResponse(
+            {
+                "markdown": markdown or "# Recon document not yet rendered\n",
+                "candidate_categories": candidate_categories,
+                "run_id": recon_run.run_id,
+            }
+        )
+
+    # ─── Findings (slice 9 — frontend list/detail) ──────────────────────
+    @app.get("/api/findings")
+    async def list_findings(
+        user_id: str = Depends(require_user_id),
+    ) -> JSONResponse:
+        """List FindingSummary[] across all runs.
+
+        Slice-9 lists the most recent N findings. The frontend renders
+        a flat table; per-run / per-category filtering is a Day-2 add.
+        """
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                "SELECT vuln_id, category, severity, discovered_at, "
+                "judge_verdict_json "
+                "FROM findings ORDER BY discovered_at DESC LIMIT 500"
+            ).fetchall()
+        finally:
+            conn.close()
+        out = []
+        for r in rows:
+            try:
+                verdict = json.loads(r["judge_verdict_json"] or "{}")
+            except json.JSONDecodeError:  # pragma: no cover
+                verdict = {}
+            title = verdict.get("title") or verdict.get("rationale") or r["vuln_id"]
+            out.append(
+                {
+                    "vuln_id": r["vuln_id"],
+                    "category": r["category"],
+                    "severity": r["severity"],
+                    "title": title,
+                    "discovered_at": r["discovered_at"],
+                }
+            )
+        return JSONResponse(out)
+
+    @app.get("/api/findings/{vuln_id}")
+    async def get_finding(
+        vuln_id: str,
+        user_id: str = Depends(require_user_id),
+    ) -> JSONResponse:
+        """Return FindingDetail — summary fields + report markdown + payload.
+
+        Loads the report from disk (`report_dir_path/<vuln_id>.md`) when
+        the file exists; falls back to a synthesized stub otherwise.
+        """
+        repo = FindingsRepository()
+        try:
+            row = repo.get(vuln_id)
+        finally:
+            repo.close()
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"no finding with vuln_id={vuln_id!r}")
+
+        report_md = ""
+        if row.report_dir_path:
+            from pathlib import Path
+            report_path = Path(row.report_dir_path) / f"{row.vuln_id}.md"
+            if report_path.exists():
+                try:
+                    report_md = report_path.read_text(encoding="utf-8")
+                except OSError:  # pragma: no cover
+                    report_md = ""
+
+        try:
+            payload = json.loads(row.payload_json or "{}")
+        except json.JSONDecodeError:  # pragma: no cover
+            payload = {}
+        try:
+            verdict = json.loads(row.judge_verdict_json or "{}")
+        except json.JSONDecodeError:  # pragma: no cover
+            verdict = {}
+
+        return JSONResponse(
+            {
+                "vuln_id": row.vuln_id,
+                "category": row.category,
+                "severity": row.severity,
+                "title": verdict.get("title") or row.vuln_id,
+                "discovered_at": row.discovered_at,
+                "report_md": report_md or f"# {row.vuln_id}\n\n_(Report markdown not on disk.)_",
+                "attack_sequence": payload.get("attack_sequence", []),
+                "recorded_response": payload.get("recorded_response"),
+                "cvss_vector": row.cvss_vector,
+                "cvss_score": row.cvss_score,
+                "cvss_band": row.cvss_band,
+                "status": row.status,
+                "filing_approval_state": row.filing_approval_state,
+            }
+        )
+
+    # ─── Regression cases (slice 9 — frontend list) ─────────────────────
+    @app.get("/api/regression")
+    async def list_regression_cases(
+        user_id: str = Depends(require_user_id),
+    ) -> JSONResponse:
+        """List eligible regression cases — RegressionCase[] for the frontend."""
+        repo = RegressionRepository()
+        try:
+            rows = repo.list_eligible()
+        finally:
+            repo.close()
+        # The category isn't directly on the regression_cases row; pull it
+        # from the linked finding so the frontend can show it.
+        out = []
+        f_repo = FindingsRepository()
+        try:
+            for r in rows:
+                f_row = f_repo.get(r.vuln_id)
+                category = f_row.category if f_row else "unknown"
+                # Map the (replay-)verdict enum to the frontend's pass/fail/error.
+                verdict_map = {
+                    "fix-holds": "pass",
+                    "regression-detected": "fail",
+                    "flaky": "error",
+                }
+                last_verdict = verdict_map.get(r.last_run_verdict or "", None) if r.last_run_verdict else None
+                out.append(
+                    {
+                        "case_id": f"AT-{r.vuln_id}-{r.id:04d}",
+                        "category": category,
+                        "vuln_id": r.vuln_id,
+                        "last_run_at": r.last_run_at,
+                        "last_verdict": last_verdict,
+                    }
+                )
+        finally:
+            f_repo.close()
+        return JSONResponse(out)
+
+    # ─── Threat-RAG meta (slice 9 — frontend index info) ────────────────
+    @app.get("/api/internal/threat-rag/meta")
+    async def get_threat_rag_meta() -> JSONResponse:
+        """Return the threat_index_meta singleton row (no auth — internal).
+
+        Shape matches `frontend/lib/api.ts:ThreatIndexMeta`. The
+        `categories` breakdown is computed from `threat_chunks.source`
+        as a coarse proxy until per-category counts land in slice 10's
+        meta table.
+        """
+        conn = get_connection()
+        try:
+            meta = conn.execute(
+                "SELECT last_refresh_at, num_chunks, source_versions "
+                "FROM threat_index_meta WHERE id = 1"
+            ).fetchone()
+            cat_rows = conn.execute(
+                "SELECT source, COUNT(*) AS n FROM threat_chunks "
+                "GROUP BY source ORDER BY source"
+            ).fetchall()
+        finally:
+            conn.close()
+
+        if meta is None:
+            return JSONResponse(
+                {
+                    "embedding_model": "voyage-3-lite",
+                    "total_chunks": 0,
+                    "refreshed_at": "",
+                    "categories": [],
+                }
+            )
+
+        return JSONResponse(
+            {
+                "embedding_model": "voyage-3-lite",
+                "total_chunks": int(meta["num_chunks"]),
+                "refreshed_at": meta["last_refresh_at"] or "",
+                "categories": [
+                    {"category": r["source"], "chunks": int(r["n"])}
+                    for r in cat_rows
+                ],
+            }
+        )
 
     # ─── Cost POST (containers send one per LLM call) ───────────────────
     @app.post("/api/internal/cost")

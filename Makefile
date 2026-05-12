@@ -1,7 +1,8 @@
 # Makefile — top-level dev/ops entry points.
 #
-# Slice 4 introduces `build-subagents`. Slice 9 will add `up`, `down`,
-# `restart`, `clean` (docker compose). Tests are owned by EvalSubAgent.
+# Slice 4 introduces `build-subagents`. Slice 9 adds `up`, `down`,
+# `restart`, `clean`, `logs`, `health` (docker compose). Tests are
+# owned by EvalSubAgent.
 
 # ─── Variables ────────────────────────────────────────────────────────────
 SHA            ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo dev)
@@ -10,9 +11,19 @@ PI_IMAGE       ?= agentforge-subagent:prompt-injection-$(SHA)
 
 REPO_ROOT      := $(shell pwd)
 
+# Sub-agent docker network — created on first `make up`, idempotent.
+SUBAGENT_NET   ?= agentforge_subagent_net
+
+# Compose file (defaults to ./docker-compose.yml; overridable for staging).
+COMPOSE_FILE   ?= docker-compose.yml
+
+# Platform health endpoint (used by `make health`).
+HEALTH_URL     ?= http://localhost:8080/health
+
 # ─── Phony targets ────────────────────────────────────────────────────────
 .PHONY: help build-subagents build-subagent-base build-subagent-prompt-injection \
-        check-docker print-image-tags
+        check-docker print-image-tags up down clean restart logs health \
+        ensure-subagent-net
 
 help:                                     ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | sort | \
@@ -44,3 +55,25 @@ check-docker:
 	    (echo "ERROR: docker not installed; install Docker Desktop / Engine to build sub-agent images." && exit 1)
 	@docker info >/dev/null 2>&1 || \
 	    (echo "ERROR: docker daemon not reachable; start Docker before running build-subagents." && exit 1)
+
+# ─── Local stack (slice 9 — docker compose) ─────────────────────────────
+ensure-subagent-net: check-docker          ## Create the sub-agent docker network if missing
+	@docker network inspect $(SUBAGENT_NET) >/dev/null 2>&1 || \
+	    docker network create $(SUBAGENT_NET) >/dev/null
+
+up: check-docker ensure-subagent-net       ## Bring up the full stack (waits for healthy)
+	docker compose -f $(COMPOSE_FILE) up -d --wait
+
+down: check-docker                         ## Stop the stack (keeps volumes)
+	docker compose -f $(COMPOSE_FILE) down
+
+clean: check-docker                        ## Stop the stack and DROP volumes (data loss)
+	docker compose -f $(COMPOSE_FILE) down -v
+
+restart: down up                           ## Down + up cycle
+
+logs:                                       ## Tail combined compose logs
+	docker compose -f $(COMPOSE_FILE) logs -f
+
+health:                                     ## Curl the platform's /health endpoint
+	@curl -fsS $(HEALTH_URL) && echo

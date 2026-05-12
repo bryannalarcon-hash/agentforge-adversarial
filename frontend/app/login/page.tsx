@@ -1,9 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
-export default function LoginPage() {
+// Login is interactive (form + querystring `next` param). Static prerender
+// gains nothing here, and Next 15 forbids prerendering pages whose client
+// tree calls useSearchParams() outside a Suspense boundary. Forcing dynamic
+// avoids the build-time "Error occurred prerendering page /login" failure.
+export const dynamic = "force-dynamic";
+
+function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
   const next = params.get("next") || "/";
@@ -78,5 +84,13 @@ export default function LoginPage() {
         {err ? <p className="text-xs text-red-600">{err}</p> : null}
       </form>
     </main>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={null}>
+      <LoginForm />
+    </Suspense>
   );
 }

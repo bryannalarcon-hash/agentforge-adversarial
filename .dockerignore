@@ -1,0 +1,55 @@
+# Keep the build context small — slice 9 hard rule.
+
+# ── VCS ─────────────────────────────────────────────────────────────────
+.git/
+.gitignore
+.gitattributes
+
+# ── Python build / cache ────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+
+# ── Frontend build artifacts (the frontend has its own image) ───────────
+frontend/node_modules/
+frontend/.next/
+frontend/test-results/
+frontend/playwright-report/
+
+# ── Tests live in EvalSubAgent's image, not in the platform image ───────
+tests/
+
+# ── Local-only ops state ────────────────────────────────────────────────
+.deployment-log.md
+.env
+.env.local
+.env.*.local
+PRD.md
+
+# ── Editor / OS noise ───────────────────────────────────────────────────
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# ── Generated assets / large binaries ───────────────────────────────────
+wk3_graph*.png
+data/agentforge.db
+data/agentforge.db-*
+*.sqlite
+*.sqlite3
+
+# ── Existing data dir is bind-mounted at runtime; don't bake it in ──────
+data/
