@@ -1,0 +1,38 @@
+{
+  "name": "agentforge-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Next.js frontend for AgentForge — slice 8 (PRD §3 Slice 8 / ARCHITECTURE.md §3.6).",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit",
+    "test:unit": "vitest run",
+    "test:unit:watch": "vitest",
+    "test:e2e": "playwright test",
+    "test": "npm run test:unit && npm run test:e2e"
+  },
+  "dependencies": {
+    "next": "15.0.3",
+    "react": "19.0.0",
+    "react-dom": "19.0.0",
+    "jose": "5.9.6",
+    "mermaid": "11.4.0",
+    "marked": "14.1.3"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.48.2",
+    "@types/node": "22.9.0",
+    "@types/react": "19.0.1",
+    "@types/react-dom": "19.0.1",
+    "@vitejs/plugin-react": "4.3.3",
+    "autoprefixer": "10.4.20",
+    "postcss": "8.4.49",
+    "tailwindcss": "3.4.15",
+    "typescript": "5.6.3",
+    "vite-tsconfig-paths": "5.1.2",
+    "vitest": "2.1.5"
+  }
+}
