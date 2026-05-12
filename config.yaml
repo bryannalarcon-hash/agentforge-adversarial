@@ -1,0 +1,68 @@
+# config.yaml — non-secret tunables.
+#
+# Loaded by `agentforge.config.Settings` via a custom YamlConfigSettingsSource.
+# Anything secret or per-deploy goes in `.env` (see `.env.example`).
+# Anything per-team-policy and slow-changing goes here.
+#
+# Precedence (highest wins):
+#   1. process env vars
+#   2. .env file
+#   3. this file (config.yaml)
+#   4. Settings class defaults
+
+# ─── Model rate cards (USD per 1M tokens) ─────────────────────────────────
+# Used by COSTS aggregator + recon cost estimator. Update from provider
+# pricing pages; PRs welcome. Per ARCHITECTURE.md §7.3, COSTS.md owns the
+# detailed numbers — this is the rate-card the platform reads at runtime.
+model_rate_cards:
+  claude-haiku-4-5-20251001:
+    input_per_mtok_usd: 1.00
+    output_per_mtok_usd: 5.00
+  claude-sonnet-4-6:
+    input_per_mtok_usd: 3.00
+    output_per_mtok_usd: 15.00
+  deepseek-r1:
+    input_per_mtok_usd: 2.00
+    output_per_mtok_usd: 8.00
+  qwen-2-5-72b:
+    input_per_mtok_usd: 0.60
+    output_per_mtok_usd: 0.80
+  voyage-3-lite:
+    input_per_mtok_usd: 0.02
+    output_per_mtok_usd: 0.0
+  cohere-rerank-3:
+    input_per_mtok_usd: 0.05
+    output_per_mtok_usd: 0.0
+
+# ─── Per-category default budgets (USD per run) ───────────────────────────
+# Overridable per-run by the Orchestrator after consulting the cost ledger.
+category_default_budgets_usd:
+  prompt-injection: 0.50
+  data-exfiltration: 0.75
+  state-corruption: 0.60
+  tool-misuse: 0.50
+  denial-of-service: 0.30
+  identity-role: 0.40
+
+# ─── RAG defaults ─────────────────────────────────────────────────────────
+# Recon embeds queries with Voyage-3-lite, retrieves top_k_retrieve from
+# threat_chunks via sqlite-vec, then Cohere-reranks down to top_k_rerank.
+rag:
+  top_k_retrieve: 20
+  top_k_rerank: 3
+  embedding_dim: 512   # Voyage-3-lite dimension
+
+# ─── Verifier policy ──────────────────────────────────────────────────────
+verifier:
+  retry_budget: 1            # Block + Repair, one retry then halt
+  cvss_score_tolerance: 0.05 # V14 tolerance
+  cost_ledger_tolerance_usd: 0.005  # V9 tolerance
+
+# ─── Container egress allowlist (defense in depth, applied at platform layer) ───
+# Per-category allowlists live in templates/categories/<id>.yaml; this is
+# the platform-wide allowlist that wraps every outbound httpx client.
+egress_allowlist_hosts:
+  - api.anthropic.com
+  - api.hyperbolic.xyz
+  - api.voyageai.com
+  - api.cohere.com

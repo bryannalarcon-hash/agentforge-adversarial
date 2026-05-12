@@ -66,3 +66,6 @@ wk3_graph*.png
 
 # ── Operational deployment log (local-only; per-operator history) ───────
 .deployment-log.md
+
+# ── Implementation PRD (local-only working doc; not a graded deliverable) ─
+PRD.md

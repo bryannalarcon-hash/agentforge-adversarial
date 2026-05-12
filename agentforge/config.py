@@ -1,0 +1,194 @@
+"""Centralized configuration.
+
+PRD §4 requires:
+- Single Python module sourcing all config.
+- All other code does `from agentforge.config import settings`.
+- NO `os.environ.get(...)` anywhere outside this module.
+- `.env.example` documents every Settings field (CI lint enforced).
+- Non-secret defaults loaded from `config.yaml` via custom pydantic-settings source.
+
+Precedence (highest wins): process env > .env > config.yaml > Settings defaults.
+"""
+
+from __future__ import annotations
+
+import os
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import Field, SecretStr
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
+
+# ─── Resolve repo-root paths early ────────────────────────────────────────
+# This module lives at <repo>/agentforge/config.py — repo root is parent.parent.
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_DEFAULT_CONFIG_YAML = _REPO_ROOT / "config.yaml"
+_DEFAULT_ENV_FILE = _REPO_ROOT / ".env"
+
+# Allow operators to point at a non-default config.yaml before Settings loads.
+# This is the ONE permitted os.environ.get() outside this module's scope —
+# it's a bootstrap knob for the config loader itself.
+_CONFIG_YAML_PATH = Path(
+    os.environ.get("AGENTFORGE_CONFIG_YAML", str(_DEFAULT_CONFIG_YAML))
+)
+
+
+class YamlConfigSettingsSource(PydanticBaseSettingsSource):
+    """Loads non-secret defaults from `config.yaml` at repo root.
+
+    Only fields that match a `Settings` field name are surfaced; unknown keys
+    in YAML are ignored (so we can stash arbitrary tunables in YAML without
+    crashing Settings — modules read those via `settings.config_yaml`).
+    """
+
+    def __init__(self, settings_cls: type[BaseSettings], yaml_path: Path):
+        super().__init__(settings_cls)
+        self._yaml_path = yaml_path
+        self._data: dict[str, Any] = {}
+        if yaml_path.is_file():
+            with yaml_path.open("r", encoding="utf-8") as fh:
+                loaded = yaml.safe_load(fh) or {}
+            if not isinstance(loaded, dict):
+                raise ValueError(
+                    f"{yaml_path} must be a YAML mapping at the top level; "
+                    f"got {type(loaded).__name__}"
+                )
+            self._data = loaded
+
+    def get_field_value(self, field, field_name):  # pragma: no cover — covered by EvalSubAgent
+        # pydantic-settings calls this per-field; we surface the matching YAML
+        # key if present. The full dict is also exposed via `__call__` so
+        # `Settings.config_yaml` can hold the raw mapping.
+        if field_name in self._data:
+            return self._data[field_name], field_name, False
+        return None, field_name, False
+
+    def __call__(self) -> dict[str, Any]:
+        # Surface every YAML top-level key as a candidate Settings value.
+        # Pydantic discards keys that don't map to a field.
+        out: dict[str, Any] = dict(self._data)
+        # Always make the raw mapping available as `config_yaml` for callers
+        # that need the loose, schema-less tunables (rate cards, etc).
+        out["config_yaml"] = dict(self._data)
+        return out
+
+
+class Settings(BaseSettings):
+    """Single source of truth for runtime configuration.
+
+    Field groupings mirror PRD §4. Add a field here AND a line in
+    `.env.example` (the lint check enforces this — see scripts in CI / EvalSubAgent).
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=str(_DEFAULT_ENV_FILE),
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # ── Database ──────────────────────────────────────────────────────────
+    database_url: str = Field(
+        default="sqlite:///data/agentforge.db",
+        description="SQLite DSN. Used by agentforge.db.connection.",
+    )
+
+    # ── External APIs ─────────────────────────────────────────────────────
+    use_real_apis: bool = Field(
+        default=False,
+        description="If True, real provider SDKs are wired; else mocks.",
+    )
+    anthropic_api_key: SecretStr | None = None
+    hyperbolic_api_key: SecretStr | None = None
+    voyage_api_key: SecretStr | None = None
+    cohere_api_key: SecretStr | None = None
+    langfuse_public_key: SecretStr | None = None
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_host: str = Field(default="http://mock-langfuse:3000")
+
+    # ── Models ────────────────────────────────────────────────────────────
+    claude_haiku_model: str = "claude-haiku-4-5-20251001"
+    claude_sonnet_model: str = "claude-sonnet-4-6"
+    hyperbolic_attacker_primary: str = "deepseek-r1"
+    hyperbolic_attacker_fallback: str = "qwen-2-5-72b"
+
+    # ── Budget ────────────────────────────────────────────────────────────
+    cost_drift_threshold_ratio: float = 1.25
+    per_day_allowance_usd: float = 20.0
+    per_run_hard_ceiling_multiplier: float = 10.0
+
+    # ── Verifier ──────────────────────────────────────────────────────────
+    verifier_retry_budget: int = 1
+    cvss_score_tolerance: float = 0.05
+
+    # ── Frontend / Auth ───────────────────────────────────────────────────
+    session_secret: SecretStr = SecretStr("dev-change-me")
+    session_ttl_hours: int = 12  # PRD §12 default 1
+
+    # ── Misc ──────────────────────────────────────────────────────────────
+    log_level: str = "INFO"
+    runtime_data_dir: Path = Path("./data")
+
+    # ── YAML passthrough (raw config.yaml mapping) ────────────────────────
+    config_yaml: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "Raw config.yaml contents — non-typed catch-all for things like "
+            "model rate cards, per-category default budgets, RAG top_k. "
+            "Modules access via `settings.config_yaml['model_rate_cards']` etc."
+        ),
+    )
+
+    # ─── Convenience accessors ────────────────────────────────────────────
+    @property
+    def model_rate_cards(self) -> dict[str, dict[str, float]]:
+        return self.config_yaml.get("model_rate_cards", {}) or {}
+
+    @property
+    def category_default_budgets_usd(self) -> dict[str, float]:
+        return self.config_yaml.get("category_default_budgets_usd", {}) or {}
+
+    @property
+    def rag_defaults(self) -> dict[str, Any]:
+        return self.config_yaml.get("rag", {}) or {}
+
+    @property
+    def egress_allowlist_hosts(self) -> list[str]:
+        return list(self.config_yaml.get("egress_allowlist_hosts", []) or [])
+
+    # ─── Custom source ordering ───────────────────────────────────────────
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls,
+        init_settings,
+        env_settings,
+        dotenv_settings,
+        file_secret_settings,
+    ):
+        # Highest priority first. Process env > .env > config.yaml > defaults.
+        yaml_source = YamlConfigSettingsSource(settings_cls, _CONFIG_YAML_PATH)
+        return (
+            init_settings,
+            env_settings,
+            dotenv_settings,
+            yaml_source,
+            file_secret_settings,
+        )
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Cached accessor. Tests can clear the cache via `get_settings.cache_clear()`."""
+    return Settings()  # type: ignore[call-arg]
+
+
+# Module-level singleton — the canonical import shape:
+#     from agentforge.config import settings
+settings: Settings = get_settings()
