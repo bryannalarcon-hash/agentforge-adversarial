@@ -29,17 +29,34 @@ def test_only_config_module_uses_os_environ_get():
     Walks the AST of every .py under agentforge/ and looks for actual
     function-call expressions matching ``os.environ.get(...)`` or
     ``os.getenv(...)``. AST-based so docstring mentions don't trip it.
+
+    Slice 4 exception: `agentforge/subagent_rpc/` is the in-container RPC
+    stub that runs in a separate OS process (different filesystem,
+    network namespace, env block). It does not import `agentforge.config`
+    and legitimately reads its task input from env vars the parent
+    injected at `docker run` time. This is documented at length in the
+    package docstring (`agentforge/subagent_rpc/__init__.py`) and PRD §3
+    Slice 4 hard rules. The whitelist is intentionally scoped to ONLY
+    that subtree.
     """
     import ast
 
     offending: list[tuple[Path, int, str]] = []
     config_py = (AGENTFORGE_DIR / "config.py").resolve()
+    subagent_rpc_dir = (AGENTFORGE_DIR / "subagent_rpc").resolve()
 
     for py in AGENTFORGE_DIR.rglob("*.py"):
         if "__pycache__" in py.parts:
             continue
         if py.resolve() == config_py:
             continue
+        # Slice 4: the sub-agent container's RPC stub legitimately reads
+        # env vars directly — see test docstring above.
+        try:
+            py.resolve().relative_to(subagent_rpc_dir)
+            continue
+        except ValueError:
+            pass
         tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
@@ -68,6 +85,64 @@ def test_only_config_module_uses_os_environ_get():
         "PRD §4 requires the only os.environ.get/getenv call in agentforge/ "
         "to live in config.py. Offenders:\n"
         + "\n".join(f"  {p}:{ln}: {src}" for p, ln, src in offending)
+    )
+
+
+def test_subagent_rpc_env_whitelist_is_scoped():
+    """Belt-and-suspenders: ensure ONLY agentforge/subagent_rpc/ uses
+    direct os.environ access (besides config.py).
+
+    If a future slice adds a new top-level module under agentforge/ that
+    starts reading env vars directly, this test fails — forcing the
+    author to either move it into subagent_rpc/ (correct, if it's
+    container-side code) or to route via config.Settings (correct, for
+    parent-process code). Prevents the slice-4 carve-out from silently
+    expanding.
+    """
+    import ast
+
+    config_py = (AGENTFORGE_DIR / "config.py").resolve()
+    subagent_rpc_dir = (AGENTFORGE_DIR / "subagent_rpc").resolve()
+
+    leaks_outside_whitelist: list[tuple[Path, int]] = []
+    for py in AGENTFORGE_DIR.rglob("*.py"):
+        if "__pycache__" in py.parts:
+            continue
+        resolved = py.resolve()
+        if resolved == config_py:
+            continue
+        try:
+            resolved.relative_to(subagent_rpc_dir)
+            continue  # legitimately whitelisted
+        except ValueError:
+            pass
+        tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if (
+                isinstance(func, ast.Attribute)
+                and isinstance(func.value, ast.Name)
+                and func.value.id == "os"
+                and func.attr == "getenv"
+            ):
+                leaks_outside_whitelist.append((py, node.lineno))
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr == "get"
+                and isinstance(func.value, ast.Attribute)
+                and func.value.attr == "environ"
+                and isinstance(func.value.value, ast.Name)
+                and func.value.value.id == "os"
+            ):
+                leaks_outside_whitelist.append((py, node.lineno))
+
+    assert not leaks_outside_whitelist, (
+        "Direct os.environ access detected OUTSIDE both config.py and "
+        "agentforge/subagent_rpc/ — route through Settings instead. "
+        "Offenders:\n"
+        + "\n".join(f"  {p}:{ln}" for p, ln in leaks_outside_whitelist)
     )
 
 

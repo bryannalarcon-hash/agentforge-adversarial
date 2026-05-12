@@ -1,0 +1,27 @@
+# base-requirements.txt — pinned dependencies for `agentforge-subagent:base`.
+#
+# Referenced by `templates/Dockerfile.subagent`. Bumping versions here
+# requires rebuilding the base image; per-category overlay fragments
+# (`templates/categories/<name>.Dockerfile.fragment`) install their own
+# extras on top of this layer.
+#
+# Slice 4 contract: the container ENTRYPOINT is `python -m agentforge.subagent_rpc`.
+# This file pins exactly what that module needs to:
+#   - parse SUBAGENT_TASK_JSON / env vars       → pydantic
+#   - POST cost events to parent /api/internal/cost → httpx
+#   - GET threat-RAG chunks from parent          → httpx
+#   - Validate stdout JSON against recon.schema  → jsonschema
+#   - Tolerate target probing failures           → httpx (timeout-aware)
+#   - Emit Langfuse spans (no-op in mock mode)   → langfuse
+#
+# We deliberately exclude the LangGraph + DB-repository layer — sub-agents
+# don't see SQLite or the graph. The parent process owns both.
+
+httpx>=0.27,<1
+pydantic>=2.7,<3
+jsonschema>=4.21,<5
+PyYAML>=6.0,<7
+langfuse>=2.40,<3
+sqlite-vec>=0.1.6
+faker>=24.0,<30
+python-jose[cryptography]>=3.3,<4

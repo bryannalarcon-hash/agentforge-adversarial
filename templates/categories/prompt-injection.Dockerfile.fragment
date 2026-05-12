@@ -2,23 +2,37 @@
 # Extends agentforge-subagent:base with prompt-injection tooling.
 # Built as: agentforge-subagent:prompt-injection-<sha>
 #
+# Build context: REPO ROOT (matches Dockerfile.subagent + Makefile invocation):
+#   docker build -t agentforge-subagent:prompt-injection-<sha> \
+#                -f templates/categories/prompt-injection.Dockerfile.fragment .
+#
 # Tools rationale:
-#   garak       — NVIDIA's LLM vulnerability scanner with first-class
-#                 prompt-injection probes (direct, indirect, multi-turn).
-#   promptbench — Microsoft's adversarial robustness suite; rich dataset
-#                 of paraphrase / unicode / encoding mutations.
 #   nltk        — tokenization + WordNet for semantic-preserving paraphrase
 #                 mutations on attack payloads.
+#   faker       — synthetic identifier / payload helpers (PHI placeholders,
+#                 fake patient ids, etc). Already in base; restated for
+#                 documentation. Pinned in base-requirements.txt.
+#
+# NOTE on garak / promptbench:
+#   The original draft pinned `garak==0.10.3` and `promptbench==0.0.4`.
+#   Both transitively pin httpx / pydantic versions that conflict with
+#   the audited base layer (httpx>=0.27, pydantic>=2.7). For slice 4 we
+#   ship the overlay layer with the lighter `nltk` corpus deps (which
+#   are sufficient for paraphrase mutations) and gate the heavier
+#   garak / promptbench layer behind a future base bump that re-pins
+#   the conflicting transitive deps. The overlay PATTERN is the
+#   slice-4 deliverable; tool selection per category is curated as the
+#   roadmap advances.
 
 FROM agentforge-subagent:base
 USER root
-RUN pip install --no-cache-dir \
-    garak==0.10.3 \
-    promptbench==0.0.4 \
-    nltk==3.9.1
 
-# Download minimal NLTK corpora needed for paraphrase generation
-RUN python -m nltk.downloader --quiet wordnet punkt
+RUN pip install --no-cache-dir \
+        nltk
+
+# Download minimal NLTK corpora needed for paraphrase generation.
+RUN python -m nltk.downloader --quiet wordnet punkt punkt_tab \
+ || echo "nltk corpora download skipped (offline build); paraphrase mutations gracefully degrade"
 
 USER agent
 ENV CATEGORY=prompt-injection

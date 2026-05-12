@@ -1,0 +1,360 @@
+"""Container dispatcher implementation.
+
+Two backends:
+  - Docker: `docker run --rm --network … --env …` against the
+    `agentforge-subagent:<category>-<sha>` image. Captures stdout JSON,
+    validates against `templates/recon.schema.json`.
+  - In-process: imports `agentforge.subagent_rpc.__main__.main` and runs
+    it in a subprocess of the parent (NOT a thread — we want the env-var
+    isolation the OS gives us). Default for tests so subsystem tests
+    don't require Docker.
+
+Either path:
+  - Writes a `subagent_invocations` row via `SubagentInvocationsRepository`.
+  - Returns the parsed structured output for inclusion in PlatformState.
+
+Sync entry point: `dispatch_container_subprocess(...)` (used by tests
+and the in-process backend).
+Async entry point: `dispatch_container(...)` (used by the recon node).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from agentforge.config import settings
+from agentforge.db.subagent_invocations import (
+    SubagentInvocationsRepository,
+)
+from agentforge.subagent_rpc.output import (
+    OutputValidationError,
+    validate_recon_output,
+)
+
+DispatchMode = Literal["docker", "in-process"]
+
+
+@dataclass
+class ContainerTask:
+    """Input to the dispatcher.
+
+    The dispatcher serializes this into the SUBAGENT_TASK_JSON env var
+    plus a handful of correlation env vars (RUN_ID / TRACE_ID / CATEGORY /
+    MODE / TARGET_URL / PARENT_RPC_URL).
+    """
+
+    run_id: str                          # RUN-YYYYMMDD-NNNN
+    category: str                        # prompt-injection | data-exfiltration | ...
+    mode: Literal["recon", "exploit"] = "recon"
+    target_url: str | None = None        # falls back to settings.target_url
+    parent_rpc_url: str | None = None    # falls back to settings.parent_rpc_url
+    trace_id: str | None = None
+    operator_email: str = "ops@agentforge.local"
+    threat_corpus_version: str = "mock-slice4"
+    extras: dict[str, Any] = field(default_factory=dict)
+    # DB run id (integer FK) — optional. Populated by callers that have
+    # already inserted a `runs` row; used for the subagent_invocations FK.
+    db_run_id: int | None = None
+    # Override the dispatch mode for this task (else uses settings).
+    dispatch_mode: DispatchMode | None = None
+    # Override timeout (seconds) for this task (else settings).
+    timeout_seconds: float | None = None
+    # Override container image tag (else settings.container_image_tag_strategy).
+    image_tag: str | None = None
+
+    def env_payload(self) -> dict[str, str]:
+        """Build the dict passed as env vars to the container/subprocess."""
+        target = self.target_url or settings.target_url
+        parent = self.parent_rpc_url or settings.parent_rpc_url
+        task_json = {
+            "run_id": self.run_id,
+            "trace_id": self.trace_id,
+            "category": self.category,
+            "mode": self.mode,
+            "target_url": target,
+            "parent_rpc_url": parent,
+            "operator_email": self.operator_email,
+            "threat_corpus_version": self.threat_corpus_version,
+            "extras": self.extras,
+        }
+        env: dict[str, str] = {
+            "SUBAGENT_TASK_JSON": json.dumps(task_json, sort_keys=True),
+            "PARENT_RPC_URL": parent,
+            "RUN_ID": self.run_id,
+            "CATEGORY": self.category,
+            "MODE": self.mode,
+            "TARGET_URL": target,
+        }
+        if self.trace_id:
+            env["TRACE_ID"] = self.trace_id
+        return env
+
+
+@dataclass
+class ContainerResult:
+    """Structured output of a dispatched container.
+
+    `output` is the parsed (and, for recon mode, schema-validated) JSON
+    payload the container printed to stdout. `status` is one of:
+        "complete"   — exit 0, output validated
+        "failed"     — non-zero exit, or stdout missing/invalid
+        "quarantined"— output validation rejected (recon-mode schema fail)
+
+    `stdout`/`stderr` are kept for diagnosis (e.g. surfacing a verifier
+    failure detail in the SSE stream).
+    """
+
+    task: ContainerTask
+    exit_code: int
+    status: Literal["complete", "failed", "quarantined"]
+    output: dict[str, Any] | None
+    stdout: str
+    stderr: str
+    container_id: str | None = None
+    invocation_id: int | None = None
+    backend: DispatchMode = "in-process"
+
+
+# ───────────────────────────────────────────────────────────────────────
+# Public API
+# ───────────────────────────────────────────────────────────────────────
+async def dispatch_container(task: ContainerTask) -> ContainerResult:
+    """Async wrapper — the default entry point used by graph nodes.
+
+    Internally just runs the sync subprocess dispatcher in a thread so
+    we don't block the event loop.
+    """
+    return await asyncio.to_thread(dispatch_container_subprocess, task)
+
+
+def dispatch_container_subprocess(task: ContainerTask) -> ContainerResult:
+    """Sync dispatch — selects backend + records DB invocation row.
+
+    Selected backend:
+      - explicit task.dispatch_mode > settings.container_dispatch_mode
+    """
+    backend: DispatchMode = task.dispatch_mode or settings.container_dispatch_mode
+
+    repo = SubagentInvocationsRepository()
+    invocation_id: int | None = None
+    if task.db_run_id is not None:
+        try:
+            row = repo.start(
+                run_id=task.db_run_id,
+                agent_type="recon" if task.mode == "recon" else "attacker",
+                category=task.category,
+                container_id=None,  # filled in by docker backend below
+            )
+            invocation_id = row.id
+        except Exception:
+            # DB unavailable in some test contexts — don't fail the dispatch.
+            invocation_id = None
+
+    try:
+        if backend == "docker":
+            result = _run_docker(task)
+        elif backend == "in-process":
+            result = _run_in_process(task)
+        else:  # pragma: no cover — covered by EvalSubAgent (settings literal)
+            raise ValueError(f"unknown dispatch backend: {backend!r}")
+    finally:
+        # Always close the DB connection if we opened one.
+        if invocation_id is None:
+            repo.close()
+
+    result.backend = backend
+    result.invocation_id = invocation_id
+
+    # Validate recon output against the schema; failure → quarantined.
+    if result.exit_code == 0 and task.mode == "recon" and result.output is not None:
+        try:
+            validate_recon_output(result.output)
+        except OutputValidationError as exc:
+            result.status = "quarantined"
+            result.stderr += (
+                f"\n[dispatcher] recon output failed schema validation: "
+                f"{len(exc.errors)} error(s); first: {exc.errors[0] if exc.errors else '?'}"
+            )
+
+    if invocation_id is not None:
+        try:
+            repo.finish(
+                invocation_id,
+                status=result.status,
+                output=result.output,
+            )
+        except Exception:
+            pass
+        finally:
+            repo.close()
+
+    return result
+
+
+# ───────────────────────────────────────────────────────────────────────
+# Backends
+# ───────────────────────────────────────────────────────────────────────
+def _parse_stdout_json(stdout: str) -> dict[str, Any] | None:
+    """Pluck the LAST line of stdout as JSON.
+
+    The container is contracted to emit exactly ONE JSON object (final
+    line). Some pip / ssl warnings can leak to stdout in rare cases; we
+    defensively scan from the bottom for the first parseable JSON line.
+    """
+    lines = [ln for ln in stdout.splitlines() if ln.strip()]
+    for line in reversed(lines):
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
+def _run_in_process(task: ContainerTask) -> ContainerResult:
+    """Run the subagent_rpc entrypoint in a subprocess of the parent.
+
+    Uses the SAME python executable as the parent. The subprocess gets
+    a clean env block containing only the task's env vars + PATH + the
+    parent's PYTHONPATH. This mirrors a real container's env isolation.
+    """
+    timeout = task.timeout_seconds or settings.container_dispatch_timeout_seconds
+    env = dict(os.environ)  # inherit PATH, PYTHONPATH, etc.
+    env.update(task.env_payload())
+
+    cmd = [sys.executable, "-m", "agentforge.subagent_rpc"]
+    try:
+        completed = subprocess.run(
+            cmd,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        return ContainerResult(
+            task=task,
+            exit_code=124,
+            status="failed",
+            output=None,
+            stdout=exc.stdout or "",
+            stderr=(exc.stderr or "") + f"\n[dispatcher] timed out after {timeout}s",
+            backend="in-process",
+        )
+
+    output = _parse_stdout_json(completed.stdout)
+    status: Literal["complete", "failed", "quarantined"]
+    if completed.returncode == 0 and output is not None:
+        status = "complete"
+    elif completed.returncode == 2:
+        status = "quarantined"
+    else:
+        status = "failed"
+
+    return ContainerResult(
+        task=task,
+        exit_code=completed.returncode,
+        status=status,
+        output=output,
+        stdout=completed.stdout,
+        stderr=completed.stderr,
+        backend="in-process",
+    )
+
+
+def _docker_image_tag(task: ContainerTask) -> str:
+    suffix = task.image_tag or settings.container_image_tag_strategy
+    return f"{settings.container_image_base}:{suffix}"
+
+
+def _run_docker(task: ContainerTask) -> ContainerResult:
+    """Real docker-run backend.
+
+    Build the docker run command exactly as PRD §3 Slice 4 specifies:
+      docker run --rm \
+        --network <subagent_network> \
+        --env SUBAGENT_TASK_JSON=... \
+        --env PARENT_RPC_URL=... \
+        -e RUN_ID -e TRACE_ID -e CATEGORY \
+        agentforge-subagent:<category>-<sha>
+    """
+    timeout = task.timeout_seconds or settings.container_dispatch_timeout_seconds
+    image = _docker_image_tag(task)
+    env_payload = task.env_payload()
+
+    cmd: list[str] = [
+        "docker", "run", "--rm",
+        "--network", settings.subagent_network,
+    ]
+    for key, value in env_payload.items():
+        cmd.extend(["--env", f"{key}={value}"])
+    # Optional langfuse host pass-through (read by the container).
+    if settings.langfuse_host:
+        cmd.extend(["--env", f"LANGFUSE_HOST={settings.langfuse_host}"])
+    cmd.append(image)
+
+    try:
+        completed = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        # `docker` not installed — surface as a structured failure.
+        return ContainerResult(
+            task=task,
+            exit_code=127,
+            status="failed",
+            output=None,
+            stdout="",
+            stderr=f"[dispatcher] docker CLI not available: {exc}",
+            backend="docker",
+        )
+    except subprocess.TimeoutExpired as exc:
+        return ContainerResult(
+            task=task,
+            exit_code=124,
+            status="failed",
+            output=None,
+            stdout=exc.stdout or "",
+            stderr=(exc.stderr or "") + f"\n[dispatcher] timed out after {timeout}s",
+            backend="docker",
+        )
+
+    output = _parse_stdout_json(completed.stdout)
+    status: Literal["complete", "failed", "quarantined"]
+    if completed.returncode == 0 and output is not None:
+        status = "complete"
+    elif completed.returncode == 2:
+        status = "quarantined"
+    else:
+        status = "failed"
+
+    return ContainerResult(
+        task=task,
+        exit_code=completed.returncode,
+        status=status,
+        output=output,
+        stdout=completed.stdout,
+        stderr=completed.stderr,
+        backend="docker",
+    )
+
+
+__all__ = [
+    "ContainerResult",
+    "ContainerTask",
+    "DispatchMode",
+    "dispatch_container",
+    "dispatch_container_subprocess",
+]

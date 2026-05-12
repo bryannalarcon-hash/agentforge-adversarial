@@ -24,6 +24,15 @@ Slice 3 additions:
     tools         — Supervisor's six callable tools (investigate, approve, …).
     rpc           — FastAPI surface (cost POST, threat-RAG, SSE, resume, stop).
     allowlist     — URL allowlist cache + egress-restricted httpx factory.
+
+Slice 4 additions:
+    dispatch      — `dispatch_container(task)` — sibling-Docker dispatcher
+                    with an in-process subprocess fallback for tests.
+    subagent_rpc  — Container ENTRYPOINT package (`python -m
+                    agentforge.subagent_rpc`). Separate OS process from
+                    the parent; reads its own env vars directly (the only
+                    code path outside config.py allowed to touch the
+                    process env, justified by the container boundary).
 """
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

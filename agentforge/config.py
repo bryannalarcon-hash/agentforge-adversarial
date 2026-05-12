@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import Field, SecretStr
@@ -142,6 +142,39 @@ class Settings(BaseSettings):
     # ── Frontend / Auth ───────────────────────────────────────────────────
     session_secret: SecretStr = SecretStr("dev-change-me")
     session_ttl_hours: int = 12  # PRD §12 default 1
+
+    # ── Container dispatch (slice 4) ──────────────────────────────────────
+    # "in-process" runs the subagent_rpc entrypoint in the parent process —
+    # subsystem tests and the slice-3 SSE flow do NOT require a Docker
+    # daemon. "docker" spawns a sibling container per ARCHITECTURE.md §2.2.
+    container_dispatch_mode: Literal["docker", "in-process"] = Field(
+        default="in-process",
+        description="How recon/attacker tasks dispatch: 'docker' (real container) or 'in-process' (subprocess, default for tests).",
+    )
+    container_image_base: str = Field(
+        default="agentforge-subagent",
+        description="Image-name prefix; real tag built as `<base>:<category>-<sha>`.",
+    )
+    container_image_tag_strategy: str = Field(
+        default="prompt-injection-dev",
+        description="Tag suffix for slice-4 sub-agent image (overridden in CI).",
+    )
+    container_dispatch_timeout_seconds: float = Field(
+        default=180.0,
+        description="docker-run wall-clock cap; in-process mode also honored.",
+    )
+    target_url: str = Field(
+        default="http://mock-target:8300",
+        description="Default Co-Pilot under test URL when the task does not pass one (PRD §3 Slice 4).",
+    )
+    parent_rpc_url: str = Field(
+        default="http://platform:8080",
+        description="Base URL the sibling container should POST cost events to.",
+    )
+    subagent_network: str = Field(
+        default="agentforge_subagent_net",
+        description="Docker network name passed to `docker run --network`. Created in slice 9.",
+    )
 
     # ── Misc ──────────────────────────────────────────────────────────────
     log_level: str = "INFO"

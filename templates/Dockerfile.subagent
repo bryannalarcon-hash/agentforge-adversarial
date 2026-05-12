@@ -4,15 +4,42 @@
 # with its own `categories/<name>.Dockerfile.fragment` to layer in
 # category-specific tooling.
 #
+# Build context: REPO ROOT (so `base-requirements.txt` and the
+# `agentforge/subagent_rpc/` package can be COPY'd in).
+#
+# Build invocation (also wired into the repo-root Makefile):
+#   docker build -t agentforge-subagent:base \
+#                -f templates/Dockerfile.subagent .
+#
 # Hardening notes:
 #   - Non-root user (uid 1001)
 #   - No shell entrypoint; only the RPC stub
 #   - Egress restricted at the Docker network namespace (handled by the
-#     platform's container launcher, not in this file)
+#     platform's container launcher / docker-compose, not in this file).
+#     The container itself ALSO uses an httpx-wrapper egress allowlist
+#     (`agentforge.subagent_rpc.egress`) — defense in depth per
+#     ARCHITECTURE.md §1.4 + §6.6.
 
+# ─── Stage 1: dependencies (cacheable) ───────────────────────────────────
+FROM python:3.12-slim AS deps
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        sqlite3 \
+        libsqlite3-dev \
+        curl \
+        ca-certificates \
+        build-essential \
+ && rm -rf /var/lib/apt/lists/*
+
+# Install pinned deps into a wheelhouse so the runtime stage is slim.
+COPY base-requirements.txt /tmp/base-requirements.txt
+RUN pip install --no-cache-dir --upgrade pip \
+ && pip wheel --no-cache-dir --wheel-dir=/wheels -r /tmp/base-requirements.txt
+
+# ─── Stage 2: runtime ────────────────────────────────────────────────────
 FROM python:3.12-slim AS base
 
-# ─── system deps ─────────────────────────────────────────────────────────
+# Re-install the slim runtime libs (no build-essential).
 RUN apt-get update && apt-get install -y --no-install-recommends \
         sqlite3 \
         libsqlite3-dev \
@@ -20,29 +47,44 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
-# ─── python deps (common across categories) ─────────────────────────────
-# Pin every version in base-requirements.txt; bumps trigger a base rebuild.
-# Includes (non-exhaustive):
-#   - httpx + pydantic       — RPC + schema validation
-#   - jose                   — JWT for the platform RPC stub
-#   - pyyaml                 — eval-case YAML
-#   - langfuse               — observability spans
-#   - sqlite-vec             — local vector queries from inside the container
-#   - faker                  — synthetic payload helpers
-#   - agentforge-rpc         — pinned platform RPC stub wheel
-#   - agentforge-filters     — regex output filter (§6.6 layer 1)
+# Install pre-built wheels from the deps stage.
+COPY --from=deps /wheels /wheels
 COPY base-requirements.txt /tmp/base-requirements.txt
-RUN pip install --no-cache-dir -r /tmp/base-requirements.txt \
- && rm -f /tmp/base-requirements.txt
+RUN pip install --no-cache-dir --no-index --find-links=/wheels \
+        -r /tmp/base-requirements.txt \
+ && rm -rf /wheels /tmp/base-requirements.txt
 
 # ─── working dir + non-root user ─────────────────────────────────────────
 WORKDIR /agentforge
 RUN useradd --create-home --uid 1001 --shell /usr/sbin/nologin agent \
+ && mkdir -p /agentforge/agentforge \
  && chown -R agent:agent /agentforge
+
+# ─── copy ONLY the subagent_rpc package (not the whole platform) ─────────
+# The container has zero DB / LangGraph dependencies; it only needs the
+# stdlib-shaped RPC entrypoint module. Per ARCHITECTURE.md §2.2 + §2.5
+# the parent owns SQLite — this image must NOT carry it.
+COPY --chown=agent:agent agentforge/__init__.py        /agentforge/agentforge/__init__.py
+COPY --chown=agent:agent agentforge/subagent_rpc       /agentforge/agentforge/subagent_rpc
+
+# Co-locate recon.schema.json next to subagent_rpc so output.py finds it
+# in-container (the dev / in-process path resolves it via templates/ at
+# repo-root; in the container we ship just the schema we need).
+COPY --chown=agent:agent templates/recon.schema.json   /agentforge/agentforge/subagent_rpc/recon.schema.json
+
 USER agent
+ENV PYTHONPATH=/agentforge \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
 
 # ─── entrypoint ──────────────────────────────────────────────────────────
-# CATEGORY and MODE are injected by the platform's container launcher.
-# Modes: "recon" (Recon agent) | "exploit" (Attacker agent).
+# Task input arrives via env vars (PRD §3 Slice 4):
+#   SUBAGENT_TASK_JSON  — full task payload (recon spec)
+#   PARENT_RPC_URL      — base URL for cost POSTs + threat-RAG GETs
+#   RUN_ID, TRACE_ID    — correlation
+#   CATEGORY, MODE      — what to do, in which mode
+#
+# Modes: "recon" (Recon agent) | "exploit" (Attacker agent — slice 5).
+ENV CATEGORY=prompt-injection \
+    MODE=recon
 ENTRYPOINT ["python", "-m", "agentforge.subagent_rpc"]
-CMD ["--category", "${CATEGORY:-prompt-injection}", "--mode", "${MODE:-exploit}"]

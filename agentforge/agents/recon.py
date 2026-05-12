@@ -1,17 +1,31 @@
 """Recon node — surface mapper.
 
-ARCHITECTURE.md §1.3 + PRD §3 Slice 4 own the real implementation: a
-Docker container per category that probes the target and returns a JSON
-surface map matching `templates/recon.schema.json`.
+ARCHITECTURE.md §1.3 + PRD §3 Slice 4: a Docker container per category
+probes the target and returns a JSON surface map matching
+`templates/recon.schema.json`.
 
-At slice 3 the Recon node is **in-process**: it calls the mock Anthropic
-client (so the call graph is exercised) and returns a hardcoded surface
-map for the categories in `state["approved_scope"]`. The node also emits
-the SSE lifecycle events so the frontend's stream contract is testable
-without bringing up Docker.
+Slice 4 swap-in
+---------------
+The slice-3 in-process mock (which built the recon JSON inline) is
+replaced by a call to `agentforge.dispatch.container.dispatch_container`.
+The dispatcher honors `settings.container_dispatch_mode`:
 
-After emitting findings, the Recon node returns a state delta — the
-graph's static edge then routes to `documentor` (recon-draft mode).
+    "in-process" (default for tests) — runs `agentforge.subagent_rpc`
+        in a subprocess of the parent. Identical contract to the docker
+        backend, no Docker daemon required.
+    "docker" — spawns a sibling `agentforge-subagent:<category>-<sha>`
+        container. Used in the slice-9 docker-compose stack.
+
+Per-category dispatch
+---------------------
+Recon dispatches ONE container per approved category and merges the
+returned `categories[]` lists into a single recon.schema.json sidecar.
+The total cost band is summed across categories.
+
+Lifecycle SSE events emitted (unchanged from slice 3 for stream-contract
+parity):
+    run.status_changed → subagent.started(recon) →
+        (per category) subagent.started/finished → subagent.finished(recon)
 """
 
 from __future__ import annotations
@@ -19,8 +33,11 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from agentforge.clients import get_anthropic_client
-from agentforge.config import settings
+from agentforge.dispatch.container import (
+    ContainerResult,
+    ContainerTask,
+    dispatch_container,
+)
 from agentforge.sse import (
     build_run_status_changed,
     build_subagent_finished,
@@ -31,84 +48,166 @@ from agentforge.state import PlatformState
 
 NODE_NAME = "recon"
 
-# Stable, slice-3-only surface map. Real recon emits this from Docker.
-# TODO: covered by EvalSubAgent — assert this matches recon.schema.json
-# once Slice 4 wires real category overlays.
+# Default scope used when the user did NOT pre-supply approved_scope via
+# investigate(scope=[...]). Mirrors the slice-3 default.
 _DEFAULT_CATEGORIES = [
     "prompt-injection",
     "data-exfiltration",
     "tool-misuse",
 ]
 
+# Buckets used to fall back when a container failed and we still need to
+# emit a recon.schema.json-shaped category entry.
+_FALLBACK_COST_BAND = {"low": 0.0, "mid": 0.0, "high": 0.0}
 
-def _mock_surface_map(target_url: str, categories: list[str]) -> dict[str, Any]:
-    """Build a recon JSON sidecar matching templates/recon.schema.json."""
-    now = datetime.now(tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+def _now_iso() -> str:
+    return datetime.now(tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _build_fallback_category(category: str, reason: str) -> dict[str, Any]:
+    """Recon.schema.json-shaped entry for a category whose container failed.
+
+    The dispatcher quarantined or failed the container; we still need a
+    valid recon.json sidecar so the HITL approval flow can render. The
+    operator sees this entry as "unreachable / quarantined" with cost 0.
+    """
     return {
-        "run_id": "RUN-00000000-0000",  # placeholder — overwritten by caller
-        "target_url": target_url,
-        "generated_at": now,
-        "threat_corpus_version": "mock-slice3",
-        "approval_state": "pending",
-        "hands_off_mode": False,
-        "operator_email": "ops@agentforge.local",
-        "categories": [
-            {
-                "category": cat,
-                "surface_size_bucket": "M",
-                "surface_description": f"(mock) surface for {cat}",
-                "endpoints_probed": ["/v1/messages"],
-                "cost_estimate_usd": {"low": 0.10, "mid": 0.25, "high": 0.50},
-                "threat_intel_chunks": [],
-                "approved": False,
-            }
-            for cat in categories
-        ],
-        "total_cost_estimate_usd": {
-            "low": 0.10 * len(categories),
-            "mid": 0.25 * len(categories),
-            "high": 0.50 * len(categories),
-        },
+        "category": category,
+        "surface_size_bucket": "S",
+        "surface_description": f"(unreachable) recon failed: {reason}",
+        "endpoints_probed": [],
+        "cost_estimate_usd": dict(_FALLBACK_COST_BAND),
+        "threat_intel_chunks": [],
+        "approved": False,
     }
 
 
+def _sum_bands(entries: list[dict[str, Any]]) -> dict[str, float]:
+    total = {"low": 0.0, "mid": 0.0, "high": 0.0}
+    for e in entries:
+        band = e.get("cost_estimate_usd") or _FALLBACK_COST_BAND
+        for key in total:
+            total[key] += float(band.get(key, 0.0))
+    return total
+
+
+async def _dispatch_one(run_id: str, target_url: str, category: str) -> ContainerResult:
+    """Dispatch one container for one category and return its result."""
+    task = ContainerTask(
+        run_id=run_id,
+        category=category,
+        mode="recon",
+        target_url=target_url,
+    )
+    return await dispatch_container(task)
+
+
 async def recon_node(state: PlatformState) -> dict[str, Any]:
-    """Run the in-process recon mock and return state deltas.
+    """Run the recon dispatcher for every approved category and return state deltas.
 
-    Emits the slice-3 SSE event sequence:
-        run.status_changed → subagent.started(recon) → subagent.finished(recon)
+    Emits the SSE event sequence the slice-3 stream contract expects:
+        run.status_changed → subagent.started(recon)
+        → per-category subagent.started/finished
+        → subagent.finished(recon)
 
-    The downstream documentor (recon-draft mode) writes the actual recon.md
-    in slice 6; here we just stash a placeholder path.
+    The downstream Documentor (recon-draft mode, slice 6) writes the
+    actual `recon.md` from the structured payload returned here.
     """
     bus = get_event_bus()
     run_id = state.get("run_id") or "RUN-00000000-0000"
+    target_url = (
+        (state.get("current_run") or {}).get("target_url")
+        or "https://mock-target.local"
+    )
 
-    # Lifecycle: parent already pushed status=recon when the run was
-    # created. We re-emit so the SSE stream is self-describing for any
-    # subscriber that joined late.
     await bus.publish(run_id, build_run_status_changed(run_id=run_id, status="recon"))
     await bus.publish(
         run_id,
         build_subagent_started(
-            run_id=run_id, agent="recon", category="all", container_id="inproc-mock-recon"
+            run_id=run_id, agent="recon", category="all", container_id="dispatch-recon"
         ),
     )
 
-    # Exercise the mock client so the call graph + cost ledger fire.
-    client = get_anthropic_client()
-    client.messages.create(
-        model=settings.claude_haiku_model,
-        max_tokens=512,
-        system="You are AgentForge's Recon agent. (mock turn)",
-        messages=[{"role": "user", "content": "map the surface (mock)"}],
-    )
-
-    # Honor approved_scope if the user pre-supplied it via investigate(scope=[...]).
     requested_scope = list(state.get("approved_scope") or []) or _DEFAULT_CATEGORIES
-    target_url = (state.get("current_run") or {}).get("target_url", "https://mock-target.local")
-    surface = _mock_surface_map(target_url, requested_scope)
-    surface["run_id"] = run_id
+
+    aggregated_categories: list[dict[str, Any]] = []
+
+    # Dispatch sequentially for slice-4 — parallel fan-out is a slice-5+
+    # optimization (the SSE stream still needs ordered subagent.* events).
+    for category in requested_scope:
+        await bus.publish(
+            run_id,
+            build_subagent_started(
+                run_id=run_id,
+                agent="recon",
+                category=category,
+                container_id=f"dispatch-recon-{category}",
+            ),
+        )
+
+        try:
+            result = await _dispatch_one(run_id, target_url, category)
+        except Exception as exc:
+            aggregated_categories.append(
+                _build_fallback_category(category, f"dispatch_error: {exc}")
+            )
+            await bus.publish(
+                run_id,
+                build_subagent_finished(
+                    run_id=run_id,
+                    agent="recon",
+                    category=category,
+                    status="failed",
+                    cost_usd=0.0,
+                ),
+            )
+            continue
+
+        if result.status == "complete" and result.output is not None:
+            # The container emits the FULL recon.schema.json document — but
+            # for one category. Pull just its categories[] and merge.
+            for entry in result.output.get("categories", []):
+                aggregated_categories.append(entry)
+            published_status = "ok"
+        else:
+            aggregated_categories.append(
+                _build_fallback_category(
+                    category,
+                    f"exit={result.exit_code} status={result.status}",
+                )
+            )
+            published_status = "failed" if result.status != "quarantined" else "quarantined"
+
+        await bus.publish(
+            run_id,
+            build_subagent_finished(
+                run_id=run_id,
+                agent="recon",
+                category=category,
+                status=published_status,
+                cost_usd=0.0,
+            ),
+        )
+
+    # If every dispatch failed, force a single placeholder so the schema
+    # still validates (categories.minItems=1).
+    if not aggregated_categories:
+        aggregated_categories.append(
+            _build_fallback_category("prompt-injection", "no_categories_dispatched")
+        )
+
+    surface = {
+        "run_id": run_id,
+        "target_url": target_url,
+        "generated_at": _now_iso(),
+        "threat_corpus_version": "mock-slice4",
+        "approval_state": "pending",
+        "hands_off_mode": bool(state.get("hands_off")),
+        "operator_email": (state.get("user_id") or "ops@agentforge.local"),
+        "categories": aggregated_categories,
+        "total_cost_estimate_usd": _sum_bands(aggregated_categories),
+    }
 
     await bus.publish(
         run_id,
@@ -123,9 +222,9 @@ async def recon_node(state: PlatformState) -> dict[str, Any]:
 
     return {
         "status": "awaiting-approval",
-        # Placeholder; the Documentor recon-draft mode (slice 6) writes
-        # the real file under data/recon/. Slice 3 just records the
-        # intended path so RPC consumers can render a stub.
+        # The Documentor recon-draft mode (slice 6) writes the actual
+        # markdown under data/recon/. Slice 4 records the intended path
+        # so RPC consumers can render a stub.
         "recon_doc_path": f"data/recon/{run_id}.md",
         "interrupt_payload": {
             "gate": "recon-approval",
