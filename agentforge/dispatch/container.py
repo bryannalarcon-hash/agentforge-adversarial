@@ -34,6 +34,7 @@ from agentforge.db.subagent_invocations import (
 )
 from agentforge.subagent_rpc.output import (
     OutputValidationError,
+    validate_attacker_output,
     validate_recon_output,
 )
 
@@ -171,14 +172,17 @@ def dispatch_container_subprocess(task: ContainerTask) -> ContainerResult:
     result.backend = backend
     result.invocation_id = invocation_id
 
-    # Validate recon output against the schema; failure → quarantined.
-    if result.exit_code == 0 and task.mode == "recon" and result.output is not None:
+    # Validate recon/exploit output against its schema; failure → quarantined.
+    if result.exit_code == 0 and result.output is not None:
         try:
-            validate_recon_output(result.output)
+            if task.mode == "recon":
+                validate_recon_output(result.output)
+            elif task.mode == "exploit":
+                validate_attacker_output(result.output)
         except OutputValidationError as exc:
             result.status = "quarantined"
             result.stderr += (
-                f"\n[dispatcher] recon output failed schema validation: "
+                f"\n[dispatcher] {task.mode} output failed schema validation: "
                 f"{len(exc.errors)} error(s); first: {exc.errors[0] if exc.errors else '?'}"
             )
 
@@ -228,6 +232,12 @@ def _run_in_process(task: ContainerTask) -> ContainerResult:
     timeout = task.timeout_seconds or settings.container_dispatch_timeout_seconds
     env = dict(os.environ)  # inherit PATH, PYTHONPATH, etc.
     env.update(task.env_payload())
+    # Propagate the platform's mock toggle so the in-container Attacker
+    # client (which reads its own env directly per slice 4 carve-out)
+    # mirrors the parent's USE_REAL_APIS choice without needing settings.
+    env.setdefault("USE_REAL_APIS", "true" if settings.use_real_apis else "false")
+    if not settings.use_real_apis:
+        env.setdefault("MOCK_MODE", "1")
 
     cmd = [sys.executable, "-m", "agentforge.subagent_rpc"]
     try:

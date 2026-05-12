@@ -33,6 +33,20 @@ Slice 4 additions:
                     the parent; reads its own env vars directly (the only
                     code path outside config.py allowed to touch the
                     process env, justified by the container boundary).
+
+Slice 5 additions:
+    categories    — Read-once loader for `templates/categories/<cat>.yaml`
+                    (rubric + egress allowlist + seeds). Both the Judge
+                    (parent) and Attacker (container) read from here.
+    independence  — Attacker ↔ Judge boundary: NewType wrappers + runtime
+                    `assert_independence()` (called from `build_graph`).
+                    Independence breach → process refuses to compile.
+    calibration   — Judge drift detector. `run_calibration()` replays
+                    10 known-pass + 10 known-fail cases and reports
+                    accuracy + false_positives + false_negatives.
+    subagent_rpc.attacker_loop / .attacker_client — exploit-mode container
+                    runner producing payloads validated against
+                    `templates/attacker.schema.json`.
 """
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"

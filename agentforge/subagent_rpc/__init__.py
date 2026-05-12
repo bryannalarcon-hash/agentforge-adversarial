@@ -37,12 +37,19 @@ Entrypoint exit codes:
     4   uncategorized container error
 """
 
+from agentforge.subagent_rpc.attacker_client import (
+    AttackerClient,
+    parse_attacker_payload,
+)
+from agentforge.subagent_rpc.attacker_loop import run_attacker_loop
 from agentforge.subagent_rpc.cost_reporter import CostReporter
 from agentforge.subagent_rpc.egress import EgressClient, EgressViolation
 from agentforge.subagent_rpc.output import (
+    ATTACKER_SCHEMA_PATH,
     RECON_SCHEMA_PATH,
     OutputValidationError,
     ReconOutput,
+    validate_attacker_output,
     validate_recon_output,
 )
 from agentforge.subagent_rpc.rag_client import RagClient, ThreatChunk
@@ -54,11 +61,13 @@ from agentforge.subagent_rpc.target_probe import (
 from agentforge.subagent_rpc.task import SubAgentTask, load_task_from_env
 
 __all__ = [
-    "RECON_SCHEMA_PATH",
+    "ATTACKER_SCHEMA_PATH",
+    "AttackerClient",
     "CostReporter",
     "EgressClient",
     "EgressViolation",
     "OutputValidationError",
+    "RECON_SCHEMA_PATH",
     "RagClient",
     "ReconOutput",
     "SubAgentTask",
@@ -66,6 +75,9 @@ __all__ = [
     "SurfaceResult",
     "ThreatChunk",
     "load_task_from_env",
+    "parse_attacker_payload",
     "probe_target_surface",
+    "run_attacker_loop",
+    "validate_attacker_output",
     "validate_recon_output",
 ]

@@ -25,6 +25,7 @@ import sys
 import traceback
 from typing import Any
 
+from agentforge.subagent_rpc.attacker_loop import run_attacker_loop
 from agentforge.subagent_rpc.cost_reporter import CostReporter
 from agentforge.subagent_rpc.egress import EgressClient
 from agentforge.subagent_rpc.output import (
@@ -33,6 +34,7 @@ from agentforge.subagent_rpc.output import (
     OutputValidationError,
     ReconOutput,
     ThreatIntelChunk,
+    validate_attacker_output,
     validate_recon_output,
 )
 from agentforge.subagent_rpc.rag_client import RagClient
@@ -105,20 +107,15 @@ def _build_recon_output(task: SubAgentTask, egress: EgressClient) -> ReconOutput
     )
 
 
-def _exploit_placeholder(task: SubAgentTask) -> dict[str, Any]:
-    """Slice-5 placeholder — emit a clearly-marked stub for the dispatcher.
+def _build_exploit_output(
+    task: SubAgentTask, egress: EgressClient, cost: CostReporter
+) -> dict[str, Any]:
+    """Run the attacker loop end-to-end and return a validated payload.
 
-    NOT validated against recon.schema.json (different schema family).
-    The dispatcher expects mode=='recon' to validate; for 'exploit' we
-    just shuttle the JSON back so slice-5 can grow it.
+    Slice 5 wires this in; the dispatcher validates the result against
+    `templates/attacker.schema.json`.
     """
-    return {
-        "mode": "exploit",
-        "category": task.category,
-        "run_id": task.run_id,
-        "status": "not_implemented",
-        "note": "Attacker exploit mode lands in slice 5",
-    }
+    return run_attacker_loop(task, egress=egress, cost=cost)
 
 
 def _emit(payload: dict[str, Any]) -> None:
@@ -158,27 +155,34 @@ def main() -> int:
         if task.mode == "recon":
             recon = _build_recon_output(task, egress)
             payload = recon.model_dump(mode="json")
+            # Step 4 (recon): report a small scaffolding-cost event so
+            # the cost POST path stays exercised. The real LLM-refinement
+            # cost lands when Recon's LLM step is wired.
+            cost.report(
+                cost_usd=0.001,
+                tokens_in=0,
+                tokens_out=0,
+                operation="recon.scaffold",
+            )
         elif task.mode == "exploit":
-            payload = _exploit_placeholder(task)
+            # attacker_loop reports its own per-LLM-call cost events; we
+            # do not need to add a scaffolding row here.
+            payload = _build_exploit_output(task, egress, cost)
         else:
             sys.stderr.write(f"[subagent_rpc] unsupported mode '{task.mode}'\n")
             return 4
 
-        # ─── Step 4: report cost (mock $0.001 for the scaffolding call) ─
-        # Real LLM-call accounting lands when Recon's LLM-refinement
-        # step is wired (slice 5+). For slice 4 we report a single
-        # negligible value so the cost-event POST path is exercised.
-        cost.report(cost_usd=0.001, tokens_in=0, tokens_out=0, operation="recon.scaffold")
-
-        # ─── Step 5: validate before printing (recon mode only) ─────────
-        if task.mode == "recon":
-            try:
+        # ─── Step 5: validate before printing ───────────────────────────
+        try:
+            if task.mode == "recon":
                 validate_recon_output(payload)
-            except OutputValidationError as exc:
-                sys.stderr.write(f"[subagent_rpc] {exc}\n")
-                for err in exc.errors:
-                    sys.stderr.write(f"  - {err}\n")
-                return 2
+            else:  # exploit
+                validate_attacker_output(payload)
+        except OutputValidationError as exc:
+            sys.stderr.write(f"[subagent_rpc] {exc}\n")
+            for err in exc.errors:
+                sys.stderr.write(f"  - {err}\n")
+            return 2
 
         # ─── Step 6: emit ───────────────────────────────────────────────
         _emit(payload)

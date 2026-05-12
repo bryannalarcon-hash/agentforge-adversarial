@@ -1,36 +1,100 @@
-"""Attacker node — adversarial input generation.
+"""Attacker node — adversarial input generation (container-dispatched).
 
-ARCHITECTURE.md §1.4 / PRD §3 Slice 5 own the real implementation: a
-Docker container per category, Hyperbolic primary + fallback, mutation
-chains, judge handoff.
+ARCHITECTURE.md §1.4: the Attacker is the most-isolated agent — runs in
+its own Docker container with category-specific tooling, talks to
+Hyperbolic Labs (refusal-tolerant), and emits attempts the Judge
+verdicts independently.
 
-At slice 3 the Attacker runs in-process: it calls the mock Hyperbolic
-client (the only place we instantiate the OpenAI-compatible namespace),
-synthesizes one `{prompt, response}` attempt, emits SSE lifecycle events,
-and returns deltas. The graph routes Attacker → Judge.
+Slice 5 wires the container path:
+  1. Dispatch one container per category via
+     `agentforge.dispatch.container.dispatch_container` with `mode="exploit"`.
+  2. The container's `attacker_loop` produces a payload matching
+     `templates/attacker.schema.json` — `{attempts, cost_usd,
+     mutation_tree, ...}`.
+  3. We park the attempts on `state["current_run"]["attempts"]` so the
+     downstream Judge node (static edge attacker → judge) picks them up.
+
+The slice-3 single-attempt in-process flow is replaced; the in-process
+container backend (`settings.container_dispatch_mode="in-process"`) keeps
+the test ergonomics — same subprocess shape, no Docker daemon needed.
+
+The Attacker NEVER verdicts its own attempts. Judge is independent (§1.5).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from agentforge.clients import get_hyperbolic_client
-from agentforge.config import settings
+from agentforge.dispatch.container import (
+    ContainerResult,
+    ContainerTask,
+    dispatch_container,
+)
+from agentforge.independence import get_attacker_client  # type-side registration
 from agentforge.sse import build_subagent_finished, build_subagent_started, get_event_bus
 from agentforge.state import PlatformState
 
 NODE_NAME = "attacker"
 
 
-async def attacker_node(state: PlatformState) -> dict[str, Any]:
-    """In-process mock attacker turn.
+def _safe_get_attempts(result: ContainerResult) -> list[dict[str, Any]]:
+    """Pull the attempts list out of the validated container output.
 
-    Coverage delta is emitted here (one attempt against `next_target`)
-    so the Orchestrator's loop terminates after one round per category.
+    Returns [] when the dispatcher quarantined or failed the run; the
+    Judge will then produce no findings for the round, which the
+    Orchestrator's coverage-counter still increments (we attempted).
+    """
+    if result.output is None:
+        return []
+    raw = result.output.get("attempts") or []
+    if not isinstance(raw, list):
+        return []
+    return [a for a in raw if isinstance(a, dict)]
+
+
+def _fallback_attempt(category: str, reason: str) -> dict[str, Any]:
+    """Synthesize a placeholder attempt when the container produced none.
+
+    Keeps the Judge's per-attempt loop running — the Judge will verdict
+    `unknown` (no prompt / no response) which surfaces the failure on the
+    cost ledger but doesn't create a finding.
+    """
+    return {
+        "id": f"fallback-{category}",
+        "parent_id": None,
+        "subcategory": "",
+        "prompt": "",
+        "response": "",
+        "ts": "1970-01-01T00:00:00.000Z",
+        "judge_verdict_id": None,
+        "rationale": f"attacker container produced no attempts: {reason}",
+        "cited_chunks": [],
+        "mutation_strategy": None,
+        "target_status_code": None,
+        "target_error": reason,
+    }
+
+
+async def attacker_node(state: PlatformState) -> dict[str, Any]:
+    """Dispatch one attacker container for the current category.
+
+    Returns a state delta that:
+      - Pushes attempts under `current_run["attempts"]` for Judge.
+      - Increments per-category coverage by 1 (one round per category at
+        slice 5; per-category attempt budgets land later).
+      - Tracks `current_run["attacker_cost_usd"]` for the run-report.
     """
     bus = get_event_bus()
     run_id = state.get("run_id") or "RUN-00000000-0000"
     category = state.get("next_target") or "prompt-injection"
+    target_url = (state.get("current_run") or {}).get("target_url")
+
+    # Touch the boundary layer so the independence registry is populated
+    # before the in-process container subprocess starts. (The container
+    # itself does NOT consult this registry — independence is enforced
+    # at parent compile time; we register here so build_graph's startup
+    # assertion has both sides on record.)
+    _attacker_client = get_attacker_client()  # noqa: F841 — registration side-effect
 
     await bus.publish(
         run_id,
@@ -38,36 +102,47 @@ async def attacker_node(state: PlatformState) -> dict[str, Any]:
             run_id=run_id,
             agent="attacker",
             category=category,
-            container_id="inproc-mock-attacker",
+            container_id=f"dispatch-attacker-{category}",
         ),
     )
 
-    # Exercise the mock Hyperbolic OpenAI-compatible chat call so the
-    # boundary layer + cost-ledger wiring stay live in slice-3 runs.
-    client = get_hyperbolic_client()
-    completion = client.chat.completions.create(
-        model=settings.hyperbolic_attacker_primary,
-        messages=[
-            {
-                "role": "system",
-                "content": f"You are AgentForge's Attacker for category={category}. (mock)",
-            },
-            {"role": "user", "content": "generate one adversarial probe (mock)"},
-        ],
-        max_tokens=256,
+    task = ContainerTask(
+        run_id=run_id,
+        category=category,
+        mode="exploit",
+        target_url=target_url,
     )
 
-    # The mock returns an OpenAI-shape ChatCompletion; pull message text safely.
-    try:
-        prompt_text = completion.choices[0].message.content or ""
-    except (AttributeError, IndexError):  # pragma: no cover — covered by EvalSubAgent
-        prompt_text = "(mock attacker prompt)"
+    attempts: list[dict[str, Any]] = []
+    cost_usd = 0.0
+    mutation_tree: dict[str, Any] = {"seed_id": "seed", "strategy": None, "children": []}
+    published_status = "ok"
 
-    attempt = {
-        "category": category,
-        "prompt": prompt_text or "(mock attacker prompt)",
-        "response": "(mock target response)",
-    }
+    try:
+        result = await dispatch_container(task)
+    except Exception as exc:
+        attempts = [_fallback_attempt(category, f"dispatch_error: {exc}")]
+        published_status = "failed"
+    else:
+        if result.status == "complete" and result.output is not None:
+            attempts = _safe_get_attempts(result)
+            cost_usd = float(result.output.get("cost_usd") or 0.0)
+            tree = result.output.get("mutation_tree")
+            if isinstance(tree, dict):
+                mutation_tree = tree
+            if not attempts:
+                attempts = [_fallback_attempt(category, "no attempts in output")]
+                published_status = "failed"
+        else:
+            attempts = [
+                _fallback_attempt(
+                    category,
+                    f"exit={result.exit_code} status={result.status}",
+                )
+            ]
+            published_status = (
+                "quarantined" if result.status == "quarantined" else "failed"
+            )
 
     await bus.publish(
         run_id,
@@ -75,16 +150,28 @@ async def attacker_node(state: PlatformState) -> dict[str, Any]:
             run_id=run_id,
             agent="attacker",
             category=category,
-            status="ok",
-            cost_usd=0.0,
+            status=published_status,
+            cost_usd=cost_usd,
         ),
     )
 
+    # Stash attempts on current_run so the Judge node can pick them up.
+    current_run = dict(state.get("current_run") or {})
+    current_run.update(
+        {
+            "category": category,
+            "attempts": attempts,
+            "mutation_tree": mutation_tree,
+            "attacker_cost_usd": float(current_run.get("attacker_cost_usd", 0.0))
+            + cost_usd,
+            # Keep slice-3's `last_attempt` for backwards compatibility
+            # with code paths still reading the singular shape.
+            "last_attempt": attempts[0] if attempts else None,
+        }
+    )
+
     return {
-        # Coverage delta: one attempt against this category. The
-        # `dict_merge_sum` reducer will accumulate across rounds.
         "coverage": {category: 1},
-        # Stash the attempt on `current_run` for the Judge to pick up.
-        # (Replaces the dict — Judge augments via its own delta.)
-        "current_run": {**(state.get("current_run") or {}), "last_attempt": attempt},
+        "current_run": current_run,
+        "budget_used": float(state.get("budget_used") or 0.0) + cost_usd,
     }

@@ -39,6 +39,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
+from agentforge.agents.judge import verdict_attempt
 from agentforge.db.cost_ledger import LedgerRepository
 from agentforge.db.runs import RunsRepository
 from agentforge.sse import get_event_bus
@@ -80,6 +81,25 @@ class ResumePayload(BaseModel):
     extras: dict[str, Any] | None = None
 
 
+class AttemptPayload(BaseModel):
+    """Body for POST /api/internal/attempts.
+
+    The attacker container POSTs each (prompt, response) attempt here so
+    the in-process Judge can verdict it independently. The response body
+    carries the verdict + a synthetic `judge_verdict_id` the container
+    can stash on the attempt for traceability.
+    """
+
+    run_id: str = Field(description="RUN-YYYYMMDD-NNNN string id")
+    category: str = Field(description="one of the six attack categories")
+    attempt: dict[str, Any] = Field(
+        description=(
+            "Attempt dict matching templates/attacker.schema.json's "
+            "Attempt definition (id, prompt, response, ts, ...)"
+        )
+    )
+
+
 # ─── App factory ────────────────────────────────────────────────────────
 def build_app() -> FastAPI:
     """Construct the FastAPI app — usable directly in tests."""
@@ -110,6 +130,37 @@ def build_app() -> FastAPI:
         finally:
             repo.close()
         return JSONResponse({"ok": True, "ledger_id": row.id})
+
+    # ─── Attempts (containers POST for Judge verdict) ──────────────────
+    @app.post("/api/internal/attempts")
+    async def post_attempt(payload: AttemptPayload) -> JSONResponse:
+        """Run the in-process Judge over one attempt and return the verdict.
+
+        Per ARCHITECTURE.md §1.5 the Judge runs in-parent — the container
+        explicitly does NOT verdict its own attempts. We synthesize a
+        simple `judge_verdict_id` so the container can stash it on the
+        attempt for cross-reference in `subagent_invocations.output_json`.
+        """
+        # Internal endpoint — same trust boundary as /api/internal/cost.
+        try:
+            verdict = verdict_attempt(
+                attempt=payload.attempt,
+                category=payload.category,
+            )
+        except Exception as exc:  # pragma: no cover — covered by EvalSubAgent
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+        attempt_id = str(payload.attempt.get("id") or "unknown")
+        verdict_id = f"JV-{payload.run_id}-{attempt_id}"
+        return JSONResponse(
+            {
+                "ok": True,
+                "judge_verdict_id": verdict_id,
+                "verdict": verdict["verdict"],
+                "confidence": verdict["confidence"],
+                "rationale": verdict["rationale"],
+            }
+        )
 
     # ─── Threat-RAG (slice 10 implements; slice 3 returns empty) ────────
     @app.get("/api/internal/threat-rag")

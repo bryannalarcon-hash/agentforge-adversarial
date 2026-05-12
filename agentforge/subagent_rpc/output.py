@@ -31,21 +31,35 @@ _REPO_ROOT_CANDIDATES = [
     Path(__file__).resolve().parents[2] / "templates" / "recon.schema.json",
 ]
 
+_ATTACKER_SCHEMA_CANDIDATES = [
+    Path(__file__).resolve().parent / "attacker.schema.json",
+    Path(__file__).resolve().parents[2] / "templates" / "attacker.schema.json",
+]
 
-def _load_schema() -> dict:
-    for candidate in _REPO_ROOT_CANDIDATES:
+
+def _load_schema_from(candidates: list[Path], label: str) -> tuple[dict, Path]:
+    for candidate in candidates:
         if candidate.is_file():
             with candidate.open("r", encoding="utf-8") as fh:
-                return json.load(fh)
+                return json.load(fh), candidate
     raise FileNotFoundError(
-        "recon.schema.json not found in any of: "
-        + ", ".join(str(p) for p in _REPO_ROOT_CANDIDATES)
+        f"{label} not found in any of: " + ", ".join(str(p) for p in candidates)
     )
+
+
+def _load_schema() -> dict:
+    schema, _path = _load_schema_from(_REPO_ROOT_CANDIDATES, "recon.schema.json")
+    return schema
 
 
 RECON_SCHEMA: dict = _load_schema()
 RECON_SCHEMA_PATH: Path = next(p for p in _REPO_ROOT_CANDIDATES if p.is_file())
 _VALIDATOR = Draft202012Validator(RECON_SCHEMA)
+
+ATTACKER_SCHEMA, ATTACKER_SCHEMA_PATH = _load_schema_from(
+    _ATTACKER_SCHEMA_CANDIDATES, "attacker.schema.json"
+)
+_ATTACKER_VALIDATOR = Draft202012Validator(ATTACKER_SCHEMA)
 
 
 class OutputValidationError(RuntimeError):
@@ -135,7 +149,27 @@ def validate_recon_output(payload: dict) -> None:
         )
 
 
+def validate_attacker_output(payload: dict) -> None:
+    """Validate `payload` against attacker.schema.json. Raises OutputValidationError on failure.
+
+    Same contract as `validate_recon_output` but for the exploit-mode
+    stdout payload introduced in slice 5.
+    """
+    errors_iter = _ATTACKER_VALIDATOR.iter_errors(payload)
+    errors: list[str] = []
+    for err in errors_iter:
+        path = "/".join(str(p) for p in err.absolute_path) or "<root>"
+        errors.append(f"{path}: {err.message}")
+    if errors:
+        raise OutputValidationError(
+            f"attacker output failed schema validation ({len(errors)} error(s))",
+            errors=errors,
+        )
+
+
 __all__ = [
+    "ATTACKER_SCHEMA",
+    "ATTACKER_SCHEMA_PATH",
     "RECON_SCHEMA",
     "RECON_SCHEMA_PATH",
     "CategoryEntry",
@@ -144,5 +178,6 @@ __all__ = [
     "OutputValidationError",
     "ReconOutput",
     "ThreatIntelChunk",
+    "validate_attacker_output",
     "validate_recon_output",
 ]

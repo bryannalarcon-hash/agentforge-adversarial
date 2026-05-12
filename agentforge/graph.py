@@ -48,6 +48,11 @@ from agentforge.agents.orchestrator import orchestrator_node
 from agentforge.agents.recon import recon_node
 from agentforge.agents.supervisor import supervisor_node
 from agentforge.config import settings
+from agentforge.independence import (
+    assert_independence,
+    get_attacker_client,
+    get_judge_client,
+)
 from agentforge.sse import build_interrupt_required, build_run_status_changed, get_event_bus
 from agentforge.state import PlatformState
 
@@ -110,6 +115,19 @@ async def recon_approval_node(state: PlatformState) -> Command:
     return Command(goto="orchestrator", update=update)
 
 
+def _enforce_independence_boundary() -> None:
+    """Eagerly populate + assert the Attacker/Judge independence registry.
+
+    Called from `build_graph()` so a mis-wired deployment (Attacker and
+    Judge sharing a client / provider / model) crashes the platform at
+    compile time — not after the first attempt has been generated.
+    """
+    # Touching the factory functions populates the registry as a side effect.
+    get_attacker_client()
+    get_judge_client()
+    assert_independence()
+
+
 def _build_graph_object() -> StateGraph:
     """Wire up the StateGraph (uncompiled). Shared between the compile flavors."""
     g: StateGraph = StateGraph(PlatformState)
@@ -166,6 +184,9 @@ def build_graph(*, in_memory: bool = False) -> Iterator[Any]:
         with build_graph() as graph:
             final_state = await graph.ainvoke(initial_state(...), config={"configurable": {"thread_id": ...}})
     """
+    # Slice 5 hard rule: Attacker ↔ Judge independence asserted at compile time.
+    _enforce_independence_boundary()
+
     if in_memory:
         compiled = _build_graph_object().compile(checkpointer=MemorySaver())
         yield compiled
