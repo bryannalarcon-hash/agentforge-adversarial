@@ -111,6 +111,18 @@ class Settings(BaseSettings):
     langfuse_public_key: SecretStr | None = None
     langfuse_secret_key: SecretStr | None = None
     langfuse_host: str = Field(default="http://mock-langfuse:3000")
+    hyperbolic_base_url: str = Field(
+        default="https://api.hyperbolic.xyz/v1",
+        description="OpenAI-compatible base URL for the Attacker model provider.",
+    )
+
+    # Recording mode: when both this AND `use_real_apis` are True, the
+    # boundary layer wraps the real SDK call so the response is captured
+    # for fixture replay. Used to bootstrap new test fixtures (PRD §5).
+    record_mock_responses: bool = Field(
+        default=False,
+        description="If True (with use_real_apis=True), capture live responses to the in-memory recorder.",
+    )
 
     # ── Models ────────────────────────────────────────────────────────────
     claude_haiku_model: str = "claude-haiku-4-5-20251001"
