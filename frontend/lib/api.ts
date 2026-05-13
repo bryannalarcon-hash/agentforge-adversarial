@@ -31,7 +31,11 @@ export async function platformFetch(
   if (!headers.has("Content-Type") && opts.body !== undefined) {
     headers.set("Content-Type", "application/json");
   }
-  const userId = opts.asUser ?? session?.userId;
+  // The backend's auth-stub (slice 9 require_user_id / require_admin)
+  // resolves X-User-Id as the user's email, not the numeric id. Send the
+  // email so /api/conversations etc. can look up the row. Fall back to
+  // numeric id if the session somehow lacks an email (shouldn't happen).
+  const userId = opts.asUser ?? session?.email ?? session?.userId;
   if (userId) headers.set("X-User-Id", userId);
 
   const init: RequestInit = {
