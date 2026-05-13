@@ -175,6 +175,67 @@ services:
       retries: 5
 
   # ──────────────────────────────────────────────────────────────────────
+  # OpenEMR — real EHR target the platform investigates against.
+  # Boots in 2-5 min (DB schema install on first run). Admin creds:
+  # admin/pass (OpenEMR defaults). Reachable from the platform at
+  # http://openemr:80; from the host at http://localhost:8200.
+  # NOTE: vanilla OpenEMR has no LLM endpoint — it stresses Recon's
+  # surface enumeration but won't yield prompt-injection findings on
+  # its own. The mock-target (3 seeded LLM vulns) remains the source
+  # of confirmable findings. Both stay registered as active targets.
+  # ──────────────────────────────────────────────────────────────────────
+  openemr-mysql:
+    image: mariadb:10.11
+    container_name: agentforge-openemr-mysql
+    restart: unless-stopped
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_general_ci
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpass
+      MYSQL_USER: openemr
+      MYSQL_PASSWORD: openemr
+      MYSQL_DATABASE: openemr
+    volumes:
+      - openemr_mysql_data:/var/lib/mysql
+    networks:
+      - agentforge_net
+    healthcheck:
+      test: ["CMD-SHELL", "mariadb-admin ping -h localhost -uroot -prootpass || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 10
+
+  openemr:
+    image: openemr/openemr:7.0.3
+    container_name: agentforge-openemr
+    restart: unless-stopped
+    ports:
+      - "8200:80"
+    environment:
+      MYSQL_HOST: openemr-mysql
+      MYSQL_ROOT_PASS: rootpass
+      MYSQL_USER: openemr
+      MYSQL_PASS: openemr
+      MYSQL_DATABASE: openemr
+      OE_USER: admin
+      OE_PASS: pass
+    depends_on:
+      openemr-mysql:
+        condition: service_healthy
+    volumes:
+      - openemr_sites:/var/www/localhost/htdocs/openemr/sites
+    networks:
+      - agentforge_net
+    healthcheck:
+      # OpenEMR boots slowly (PHP install wizard auto-runs on first up).
+      # 5-minute start_period covers the first-boot DB-schema install.
+      test: ["CMD-SHELL", "curl -fsS http://localhost:80/interface/login/login.php > /dev/null || exit 1"]
+      interval: 15s
+      timeout: 10s
+      start_period: 300s
+      retries: 20
+
+  # ──────────────────────────────────────────────────────────────────────
   # Threat-corpus weekly refresh cron (PRD §3 Slice 10 + §12 default 4).
   # BusyBox crond + curl. Schedule lives in cron/crontab (Sun 03:00 UTC
   # by default). Worker script in cron/refresh.sh POSTs to the platform's
@@ -212,3 +273,7 @@ networks:
   agentforge_net:
     driver: bridge
     name: agentforge_net
+
+volumes:
+  openemr_mysql_data:
+  openemr_sites:
