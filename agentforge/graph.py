@@ -31,12 +31,13 @@ Slice 3 returns an *async* compiled graph (`graph.ainvoke(...)`).
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
@@ -198,4 +199,30 @@ def build_graph(*, in_memory: bool = False) -> Iterator[Any]:
         yield compiled
 
 
-__all__ = ["build_graph", "recon_approval_node"]
+@asynccontextmanager
+async def build_graph_async(*, in_memory: bool = False) -> AsyncIterator[Any]:
+    """Async sibling of `build_graph` — uses `AsyncSqliteSaver` so `ainvoke`
+    works under uvicorn's event loop without `NotImplementedError`.
+
+    Use as:
+
+        async with build_graph_async() as graph:
+            await graph.ainvoke(initial_state(...), config={...})
+
+    `in_memory=True` swaps in `MemorySaver` (sync but compatible with
+    `ainvoke` since LangGraph uses it as a fallback).
+    """
+    _enforce_independence_boundary()
+
+    if in_memory:
+        compiled = _build_graph_object().compile(checkpointer=MemorySaver())
+        yield compiled
+        return
+
+    sqlite_path = _sqlite_path_from_settings()
+    async with AsyncSqliteSaver.from_conn_string(sqlite_path) as saver:
+        compiled = _build_graph_object().compile(checkpointer=saver)
+        yield compiled
+
+
+__all__ = ["build_graph", "build_graph_async", "recon_approval_node"]

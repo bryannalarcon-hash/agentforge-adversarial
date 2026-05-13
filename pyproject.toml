@@ -29,6 +29,9 @@ dependencies = [
   # Agent runtime
   "langgraph>=0.2,<1",
   "langgraph-checkpoint-sqlite>=2.0,<3",
+  # Pinned <0.21 because langgraph-checkpoint-sqlite==2.0.11 uses
+  # `Connection.is_alive()` which was removed upstream in aiosqlite 0.21.
+  "aiosqlite>=0.20,<0.21",
 
   # Model providers (real-mode swap; mocks live in agentforge/mocks/)
   "anthropic>=0.40,<1",

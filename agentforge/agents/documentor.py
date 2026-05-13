@@ -38,6 +38,7 @@ from langgraph.graph import END
 from langgraph.types import Command
 
 from agentforge.clients import get_anthropic_client
+from agentforge.clients._ledger_wrapper import bind_ledger_context
 from agentforge.config import settings
 from agentforge.db.connection import get_connection
 from agentforge.db.cost_ledger import LedgerRepository
@@ -284,17 +285,18 @@ def _request_render_via_mock(
         "vuln_id": (finding or {}).get("vuln_id"),
         "critique_failed_checks": [c.get("check_id") for c in (critique or [])],
     }
-    client.messages.create(
-        model=settings.claude_sonnet_model,
-        max_tokens=512,
-        system=f"You are AgentForge's Documentor in {mode} mode.",
-        messages=[
-            {
-                "role": "user",
-                "content": "render request: " + json.dumps(summary, sort_keys=True),
-            }
-        ],
-    )
+    with bind_ledger_context(agent_type="documentor", operation=f"documentor.{mode}"):
+        client.messages.create(
+            model=settings.claude_sonnet_model,
+            max_tokens=512,
+            system=f"You are AgentForge's Documentor in {mode} mode.",
+            messages=[
+                {
+                    "role": "user",
+                    "content": "render request: " + json.dumps(summary, sort_keys=True),
+                }
+            ],
+        )
 
 
 # ─── Render helpers ──────────────────────────────────────────────────────
@@ -1021,6 +1023,15 @@ async def documentor_node(state: PlatformState) -> Command:
     run_id = state.get("run_id") or "RUN-00000000-0000"
     mode = _mode_for(state)
 
+    # Bind the cost-ledger attribution so every Documentor LLM call
+    # writes a cost_ledger row tied to (run_id, 'documentor').
+    with bind_ledger_context(run_id=state.get("run_id"), agent_type="documentor"):
+        return await _documentor_dispatch(state, bus, run_id, mode)
+
+
+async def _documentor_dispatch(
+    state: PlatformState, bus: Any, run_id: str, mode: str,
+) -> Command:
     if mode == "recon-draft":
         # Render recon.md + recon.json so the HITL gate sees a real artifact.
         try:

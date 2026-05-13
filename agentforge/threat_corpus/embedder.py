@@ -22,6 +22,7 @@ import logging
 from collections.abc import Sequence
 
 from agentforge.clients import get_voyage_client
+from agentforge.clients._ledger_wrapper import bind_ledger_context
 from agentforge.config import settings
 
 log = logging.getLogger(__name__)
@@ -72,12 +73,15 @@ def embed_batch(texts: Sequence[str], *, input_type: str = "document") -> list[l
         # voyage-3 family models. Either way passing the configured dim
         # keeps the DB-side dimension assertion (ThreatChunksRepository)
         # in lock-step with the embedder.
-        result = client.embed(
-            texts=batch,
-            model=model,
-            input_type=input_type,
-            output_dimension=dim,
-        )
+        with bind_ledger_context(
+            agent_type="threat-rag", operation=f"embed.{input_type}",
+        ):
+            result = client.embed(
+                texts=batch,
+                model=model,
+                input_type=input_type,
+                output_dimension=dim,
+            )
         # Real SDK returns an EmbeddingsObject with `.embeddings: list[list[float]]`.
         # The mock matches.
         embeddings = list(result.embeddings)

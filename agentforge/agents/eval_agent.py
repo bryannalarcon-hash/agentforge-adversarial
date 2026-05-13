@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from agentforge.clients._ledger_wrapper import bind_ledger_context
 from agentforge.config import settings
 from agentforge.db.connection import get_connection
 from agentforge.eval.case_writer import CaseWriteResult, write_case
@@ -80,6 +81,10 @@ async def eval_node(state: PlatformState) -> dict[str, Any]:
     eligibility_log: list[dict[str, Any]] = []
 
     conn = get_connection()
+    # Eval doesn't currently issue LLM calls, but bind anyway so any
+    # future case-quality LLM call attributes correctly.
+    _eval_ctx = bind_ledger_context(run_id=run_id, agent_type="eval")
+    _eval_ctx.__enter__()
     try:
         for finding in findings:
             if not _is_confirmed(finding):
@@ -139,6 +144,10 @@ async def eval_node(state: PlatformState) -> dict[str, Any]:
                     }
                 )
     finally:
+        try:
+            _eval_ctx.__exit__(None, None, None)
+        except Exception:  # pragma: no cover — defensive
+            pass
         conn.close()
 
     # Final status → complete.

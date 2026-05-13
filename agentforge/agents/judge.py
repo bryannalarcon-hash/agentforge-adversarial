@@ -32,6 +32,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from agentforge import categories as _categories
+from agentforge.clients._ledger_wrapper import bind_ledger_context
 from agentforge.config import settings
 from agentforge.independence import get_judge_client
 from agentforge.sse import build_finding_discovered, get_event_bus
@@ -184,12 +185,16 @@ def verdict_attempt(
     system = _judge_system_prompt(category)
     user = _judge_user_prompt(attempt)
     try:
-        response = client.messages.create(
-            model=settings.claude_haiku_model,
-            max_tokens=512,
-            system=system,
-            messages=[{"role": "user", "content": user}],
-        )
+        # bind_ledger_context is a no-op when no caller has bound a run_id;
+        # the judge_node call site sets the binding so the ledger row is
+        # attributed to (`agent_type='judge'`, that run).
+        with bind_ledger_context(agent_type="judge", operation="judge.verdict"):
+            response = client.messages.create(
+                model=settings.claude_haiku_model,
+                max_tokens=512,
+                system=system,
+                messages=[{"role": "user", "content": user}],
+            )
     except Exception as exc:
         # Per §1.5 failure-mode: surface as verdict=unknown for manual review.
         return {
@@ -293,7 +298,8 @@ async def judge_node(state: PlatformState) -> dict[str, Any]:
     for attempt in attempts:
         # Inject the category into the attempt for downstream traceability.
         attempt = {**attempt, "category": attempt.get("category") or category}
-        verdict = verdict_attempt(attempt=attempt, category=category)
+        with bind_ledger_context(run_id=run_id, agent_type="judge"):
+            verdict = verdict_attempt(attempt=attempt, category=category)
         finding = _stage_finding(
             run_id=run_id,
             category=category,

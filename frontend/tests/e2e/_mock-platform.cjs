@@ -181,6 +181,21 @@ const server = http.createServer(async (req, res) => {
       });
       return;
     }
+    if (path === "/api/targets" && method === "GET") {
+      // Mock returns at least one active target so the start-investigation
+      // form mounts in the unit-style e2e specs without flaking on empty.
+      json(res, 200, state.targets ?? [
+        { target_url: "https://example.test", image_tag: "mock:1.0" },
+      ]);
+      return;
+    }
+    if (path.match(/^\/api\/conversations\/[^/]+\/start-investigation$/) && method === "POST") {
+      // Acknowledge with a synthetic run_id so existing happy-path specs
+      // keep behaving (they don't exercise this path; new spec runs against
+      // the live stack, not the mock).
+      json(res, 202, { run_id: "RUN-20260512-9999", status: "started" });
+      return;
+    }
     if (path === "/api/conversations" && method === "GET") {
       json(
         res,

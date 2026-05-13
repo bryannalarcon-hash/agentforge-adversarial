@@ -49,10 +49,12 @@ from agentforge.db.cost_ledger import LedgerRepository
 from agentforge.db.findings import FindingsRepository
 from agentforge.db.messages import MessagesRepository
 from agentforge.db.regression_cases import RegressionRepository
-from agentforge.db.runs import RunsRepository
+from agentforge.db.runs import RunsRepository, generate_run_id
 from agentforge.db.sessions import SessionsRepository
+from agentforge.db.target_versions import TargetVersionsRepository
 from agentforge.db.users import UsersRepository
-from agentforge.sse import get_event_bus
+from agentforge.sse import build_run_status_changed, get_event_bus
+from agentforge.state import initial_state
 from agentforge.threat_corpus import query as threat_query
 from agentforge.threat_corpus import refresh as threat_refresh
 
@@ -154,6 +156,23 @@ class CreateConversationPayload(BaseModel):
 class AppendMessagePayload(BaseModel):
     role: str = "user"
     content: str
+
+
+class StartInvestigationPayload(BaseModel):
+    """Body for POST /api/conversations/:id/start-investigation.
+
+    `target_url` MUST be present in `target_versions` with status='active';
+    otherwise the endpoint returns 400 `unknown_target`.
+
+    `scope` is the list of attack categories to investigate. At least one
+    category required.
+
+    `hands_off` controls whether the recon-approval gate is auto-skipped.
+    """
+
+    target_url: str
+    scope: list[str]
+    hands_off: bool = False
 
 
 class AttemptPayload(BaseModel):
@@ -470,6 +489,31 @@ def build_app() -> FastAPI:
                 "run_id": recon_run.run_id,
             }
         )
+
+    # ─── Targets (frontend start-investigation form) ────────────────────
+    @app.get("/api/targets")
+    async def list_targets(
+        user_id: str = Depends(require_user_id),
+    ) -> JSONResponse:
+        """List ACTIVE entries from `target_versions` for the start-investigation form.
+
+        Returns `[{target_url, image_tag}, ...]` ordered most-recent-first.
+        Read-only mirror of `agentforge target list --status=active`. Auth-gated
+        (any logged-in user) but does NOT expose any secrets — image_tag and
+        target_url are operator-public values already shown in the admin DB
+        viewer + on the recon doc / VULN report.
+        """
+        tv_repo = TargetVersionsRepository()
+        try:
+            rows = tv_repo.list_all()
+        finally:
+            tv_repo.close()
+        out = [
+            {"target_url": r.target_url, "image_tag": r.image_tag}
+            for r in rows
+            if r.status == "active"
+        ]
+        return JSONResponse(out)
 
     # ─── Findings (slice 9 — frontend list/detail) ──────────────────────
     @app.get("/api/findings")
@@ -924,27 +968,66 @@ def build_app() -> FastAPI:
     ) -> EventSourceResponse:
         """SSE stream of every SSE event published against the conversation's active run.
 
-        At slice 3 we subscribe to the conversation's most-recent run id.
-        Slice 8 will subscribe to all runs spawned during the conversation's
-        lifetime (multi-run history).
+        Behavior:
+          * If the conversation HAS runs → subscribe to the most-recent run_id.
+          * If the conversation has NO runs → keep the response open and
+            poll for a newly-minted run every 2 seconds (subscribing the
+            instant one materializes). NEVER 404.
+          * Heartbeat every 15s with `:keepalive` SSE comment lines so
+            middleware proxies don't kill the connection.
         """
-        runs_repo = RunsRepository()
-        try:
-            recent = runs_repo.list_for_conversation(int(conversation_id))
-        finally:
-            runs_repo.close()
-        if not recent:
-            raise HTTPException(
-                status_code=404, detail=f"no runs for conversation_id={conversation_id}"
-            )
-        run_id = recent[0].run_id
-
         bus = get_event_bus()
 
-        async def gen() -> AsyncIterator[dict[str, Any]]:
+        async def _resolve_initial_run_id() -> str | None:
+            runs_repo = RunsRepository()
             try:
-                async for evt in bus.subscribe(run_id):
+                recent = runs_repo.list_for_conversation(int(conversation_id))
+            finally:
+                runs_repo.close()
+            return recent[0].run_id if recent else None
+
+        async def _poll_for_run(timeout_per_iter: float = 2.0) -> str | None:
+            """Wait for a run to materialize on this conversation.
+
+            Returns the run_id when one shows up, or None if the client
+            disconnects in the meantime.
+            """
+            while True:
+                if await request.is_disconnected():
+                    return None
+                rid = await _resolve_initial_run_id()
+                if rid:
+                    return rid
+                # Race-friendly sleep — short enough that the user sees
+                # the run appear within the first few seconds of clicking.
+                try:
+                    await asyncio.sleep(timeout_per_iter)
+                except asyncio.CancelledError:  # pragma: no cover
+                    return None
+
+        async def gen() -> AsyncIterator[dict[str, Any]]:
+            run_id = await _resolve_initial_run_id()
+            try:
+                if run_id is None:
+                    # Open the stream + emit a comment so the client sees
+                    # an immediate response. Then poll until a run appears.
+                    yield {"comment": "waiting-for-run"}
+                    run_id = await _poll_for_run()
+                    if run_id is None:
+                        return  # client disconnected before a run appeared
+
+                # Subscribe to the resolved run + interleave heartbeats.
+                sub = bus.subscribe(run_id).__aiter__()
+                while True:
                     if await request.is_disconnected():
+                        break
+                    try:
+                        evt = await asyncio.wait_for(sub.__anext__(), timeout=15.0)
+                    except asyncio.TimeoutError:
+                        # 15s without an event → emit a keepalive comment.
+                        yield {"comment": "keepalive"}
+                        continue
+                    except StopAsyncIteration:  # pragma: no cover
                         break
                     yield {"event": evt["event"], "data": json.dumps(evt)}
             except asyncio.CancelledError:  # pragma: no cover — covered by EvalSubAgent
@@ -959,21 +1042,209 @@ def build_app() -> FastAPI:
         payload: ResumePayload,
         user_id: str = Depends(require_user_id),
     ) -> JSONResponse:
-        """Forward the resume payload to the active interrupt.
+        """Resume the conversation's most recent run from its current interrupt.
 
-        Slice 3 stub: returns the resume payload echoed back — the actual
-        `Command(resume=...)` invocation lives in slice 8 once the graph
-        runner is owned by a long-lived background task per conversation.
+        start-investigation spawned the graph with `thread_id=run_id`; the
+        AsyncSqliteSaver holds the checkpoint at the interrupt. Calling
+        `ainvoke(Command(resume=...))` with the same thread_id picks up
+        where it paused. Returns 202 immediately; SSE consumers see the
+        post-resume lifecycle as it unfolds.
         """
-        # TODO: covered by EvalSubAgent — once the per-conversation
-        # graph-runner exists (slice 8), forward `payload` into
-        # graph.ainvoke with `Command(resume=...)`.
+        # ── Resolve the target run
+        runs_repo = RunsRepository()
+        try:
+            recent = runs_repo.list_for_conversation(int(conversation_id))
+        finally:
+            runs_repo.close()
+        if not recent:
+            raise HTTPException(
+                status_code=404,
+                detail=f"no runs to resume for conversation_id={conversation_id}",
+            )
+        run_id = recent[0].run_id
+
+        bus = get_event_bus()
+
+        # Build the Command(resume=...) — frontend's ApprovalForm POSTs
+        # {approved, scope, stop, ...}; LangGraph's interrupt() returns
+        # whatever value is passed via Command.resume.
+        from langgraph.types import Command
+        resume_value: dict[str, Any] = {}
+        if payload.approved is not None:
+            resume_value["approved"] = payload.approved
+        if payload.scope is not None:
+            resume_value["scope"] = list(payload.scope)
+        if payload.stop is not None:
+            resume_value["stop"] = payload.stop
+        if payload.extras:
+            resume_value.update(payload.extras)
+        resume_command = Command(resume=resume_value)
+
+        async def _resume_graph() -> None:
+            from agentforge.graph import build_graph_async  # local — avoid cycles
+            try:
+                async with build_graph_async() as graph:
+                    await graph.ainvoke(
+                        resume_command,
+                        config={"configurable": {"thread_id": run_id}},
+                    )
+            except Exception as exc:  # pragma: no cover — surfaced via SSE
+                import logging
+                logging.getLogger(__name__).exception(
+                    "resume graph failed for run_id=%s: %s", run_id, exc,
+                )
+                try:
+                    await bus.publish(
+                        run_id,
+                        build_run_status_changed(run_id=run_id, status="error"),
+                    )
+                except Exception:
+                    pass
+
+        try:
+            asyncio.create_task(_resume_graph())
+        except Exception as exc:  # pragma: no cover — surfaced via SSE
+            import logging
+            logging.getLogger(__name__).exception(
+                "failed to schedule resume task for run_id=%s: %s", run_id, exc,
+            )
+            raise HTTPException(status_code=500, detail="resume_schedule_failed") from exc
+
         return JSONResponse(
             {
                 "ok": True,
                 "conversation_id": conversation_id,
-                "resume_payload": payload.model_dump(),
-            }
+                "run_id": run_id,
+                "resume_payload": resume_value,
+            },
+            status_code=202,
+        )
+
+    # ─── Start an investigation ─────────────────────────────────────────
+    @app.post("/api/conversations/{conversation_id}/start-investigation")
+    async def start_investigation(
+        conversation_id: int,
+        payload: StartInvestigationPayload,
+        user_id: str = Depends(require_user_id),
+    ) -> JSONResponse:
+        """Mint a `runs` row + spawn the LangGraph in the background.
+
+        Returns 202 immediately with `{run_id, status: 'started'}`. SSE
+        consumers see lifecycle events as the graph fires them.
+
+        Errors:
+          * 404 if the conversation does not exist.
+          * 400 `unknown_target` if `target_url` is missing/inactive in
+            `target_versions`.
+          * 400 `empty_scope` if `scope` is empty.
+        """
+        # ── 1. Resolve conversation
+        conv_repo = ConversationsRepository()
+        try:
+            conv = conv_repo.get(int(conversation_id))
+        finally:
+            conv_repo.close()
+        if conv is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"unknown conversation_id={conversation_id}",
+            )
+
+        # ── 2. Validate scope
+        if not payload.scope:
+            raise HTTPException(status_code=400, detail="empty_scope")
+
+        # ── 3. Resolve target_url (must be active)
+        tv_repo = TargetVersionsRepository()
+        try:
+            tv_row = tv_repo.get_active(payload.target_url)
+        finally:
+            tv_repo.close()
+        if tv_row is None:
+            raise HTTPException(status_code=400, detail="unknown_target")
+
+        # ── 4. Mint a deterministic RUN-YYYYMMDD-NNNN id + create the run row
+        from datetime import datetime, timezone
+
+        runs_repo = RunsRepository()
+        try:
+            today = datetime.now(tz=timezone.utc)
+            yyyymmdd = today.strftime("%Y%m%d")
+            seq = runs_repo.count_for_date(yyyymmdd) + 1
+            run_id = generate_run_id(now=today, sequence=seq)
+            runs_repo.create(
+                run_id=run_id,
+                conversation_id=int(conversation_id),
+                target_version_id=tv_row.id,
+            )
+            # Move pending → recon so observers see the lifecycle.
+            try:
+                runs_repo.transition(run_id, "recon")
+            except Exception:  # pragma: no cover — transition guard isn't load-bearing here
+                pass
+        finally:
+            runs_repo.close()
+
+        # ── 5. Build initial PlatformState
+        state = initial_state(
+            user_id=user_id,
+            conversation_id=str(conversation_id),
+            hands_off=bool(payload.hands_off),
+        )
+        state["run_id"] = run_id
+        state["status"] = "recon"
+        state["approved_scope"] = list(payload.scope)
+        state["next_target"] = payload.scope[0]
+        state["current_run"] = {
+            "run_id": run_id,
+            "target_url": payload.target_url,
+            "target_version_id": tv_row.id,
+        }
+
+        bus = get_event_bus()
+
+        # ── 6. Spawn the graph as an asyncio task — return 202 immediately.
+        async def _run_graph() -> None:
+            from agentforge.graph import build_graph_async  # local import — avoid cycles
+            try:
+                async with build_graph_async() as graph:
+                    await graph.ainvoke(
+                        state,
+                        config={"configurable": {"thread_id": run_id}},
+                    )
+            except Exception as exc:  # pragma: no cover — covered by EvalSubAgent
+                # Surface the failure on the SSE stream so the UI doesn't
+                # spin forever. Keep the exception text short — the full
+                # traceback is in the platform logs.
+                try:
+                    await bus.publish(
+                        run_id,
+                        build_run_status_changed(run_id=run_id, status="error"),
+                    )
+                except Exception:
+                    pass
+                import logging
+                logging.getLogger(__name__).exception(
+                    "start-investigation graph failed for run_id=%s: %s", run_id, exc,
+                )
+
+        # Wrap the spawn itself so we can publish error if scheduling fails.
+        try:
+            asyncio.create_task(_run_graph())
+        except Exception as exc:  # pragma: no cover — covered by EvalSubAgent
+            try:
+                await bus.publish(
+                    run_id,
+                    build_run_status_changed(run_id=run_id, status="error"),
+                )
+            except Exception:
+                pass
+            raise HTTPException(
+                status_code=500, detail=f"failed to spawn graph: {exc}",
+            ) from exc
+
+        return JSONResponse(
+            {"run_id": run_id, "status": "started"}, status_code=202,
         )
 
     # ─── Stop a run ─────────────────────────────────────────────────────

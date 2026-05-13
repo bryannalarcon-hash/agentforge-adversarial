@@ -33,6 +33,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from agentforge.clients._ledger_wrapper import bind_ledger_context
 from agentforge.dispatch.container import (
     ContainerResult,
     ContainerTask,
@@ -100,7 +101,13 @@ async def _dispatch_one(run_id: str, target_url: str, category: str) -> Containe
         mode="recon",
         target_url=target_url,
     )
-    return await dispatch_container(task)
+    # The dispatcher may run the recon subagent in-process; binding the
+    # ledger context here means any LLM call it makes is attributed to
+    # (run_id, 'recon', '<category>').
+    with bind_ledger_context(
+        run_id=run_id, agent_type="recon", operation=f"recon.{category}",
+    ):
+        return await dispatch_container(task)
 
 
 async def recon_node(state: PlatformState) -> dict[str, Any]:

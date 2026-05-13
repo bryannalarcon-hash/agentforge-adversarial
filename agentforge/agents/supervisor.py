@@ -27,6 +27,7 @@ from langgraph.graph import END
 from langgraph.types import Command
 
 from agentforge.clients import get_anthropic_client
+from agentforge.clients._ledger_wrapper import bind_ledger_context
 from agentforge.config import settings
 from agentforge.state import PlatformState
 
@@ -59,12 +60,15 @@ async def supervisor_node(state: PlatformState) -> Command:
     # the response itself is canned (see agentforge.mocks.mock_anthropic).
     client = get_anthropic_client()
     last_text = _last_user_text(state.get("messages") or [])
-    response = client.messages.create(
-        model=settings.claude_haiku_model,
-        max_tokens=512,
-        system="You are AgentForge's user-facing Supervisor. (mock turn)",
-        messages=[{"role": "user", "content": last_text or "hello"}],
-    )
+    with bind_ledger_context(
+        run_id=state.get("run_id"), agent_type="supervisor", operation="llm.call",
+    ):
+        response = client.messages.create(
+            model=settings.claude_haiku_model,
+            max_tokens=512,
+            system="You are AgentForge's user-facing Supervisor. (mock turn)",
+            messages=[{"role": "user", "content": last_text or "hello"}],
+        )
     # Pull the first text block from the (real-typed) Message object.
     reply_text = ""
     for block in getattr(response, "content", []) or []:

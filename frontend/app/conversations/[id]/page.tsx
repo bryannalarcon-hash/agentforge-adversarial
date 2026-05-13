@@ -1,6 +1,7 @@
 import Link from "next/link";
 import Layout from "@/components/Layout";
 import ConversationView from "@/components/ConversationView";
+import StartInvestigationForm from "@/components/StartInvestigationForm";
 import { platformJson, type ConversationMessage } from "@/lib/api";
 
 interface PageProps {
@@ -50,6 +51,12 @@ export default async function ConversationPage({ params }: PageProps) {
           </Link>
         </nav>
       </header>
+      <div className="mb-4">
+        <StartInvestigationForm
+          conversationId={conversationId}
+          initialActiveRunId={activeRunId}
+        />
+      </div>
       <ConversationView
         conversationId={conversationId}
         initialMessages={messages}
