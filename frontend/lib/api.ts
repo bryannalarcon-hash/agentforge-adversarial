@@ -53,6 +53,14 @@ export async function platformFetch(
   return fetch(url, init);
 }
 
+/** Convenience wrapper for DELETE; mirrors `platformFetch` semantics. */
+export async function platformDelete(
+  path: string,
+  opts: Omit<PlatformFetchOptions, "method"> = {},
+): Promise<Response> {
+  return platformFetch(path, { ...opts, method: "DELETE" });
+}
+
 /** Convenience: parse JSON or surface a useful error. */
 export async function platformJson<T>(
   path: string,

@@ -31,15 +31,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
 
 from agentforge.agents.judge import verdict_attempt
+from agentforge.config import settings
 from agentforge.db.connection import get_connection
 from agentforge.db.conversations import ConversationsRepository
 from agentforge.db.cost_ledger import LedgerRepository
@@ -560,6 +563,47 @@ def build_app() -> FastAPI:
             }
         )
 
+    @app.delete("/api/findings/{vuln_id}")
+    async def delete_finding(
+        vuln_id: str,
+        user_id: str = Depends(require_user_id),
+    ) -> Response:
+        """Hard-delete a finding + its dependent regression_cases rows.
+
+        Cascades:
+          * `findings` row removed.
+          * `regression_cases` rows referencing `vuln_id` removed (FK
+            has no ON DELETE CASCADE so we delete explicitly).
+          * On-disk VULN folder at
+            `<settings.runtime_data_dir>/reports/<vuln_id>/` removed.
+          * `cost_ledger`, `verification_results`, and `run_report_vulns`
+            rows are intentionally left in place — they form the audit
+            trail (V11 / run-history invariants).
+
+        Returns 204 on success, 404 if the vuln_id is unknown.
+        """
+        repo = FindingsRepository()
+        try:
+            removed = repo.delete(vuln_id)
+        finally:
+            repo.close()
+        if not removed:
+            raise HTTPException(
+                status_code=404, detail=f"no finding with vuln_id={vuln_id!r}",
+            )
+
+        vuln_dir = Path(settings.runtime_data_dir) / "reports" / vuln_id
+        try:
+            shutil.rmtree(vuln_dir)
+        except FileNotFoundError:
+            pass  # already gone — idempotent disk side
+        except OSError:  # pragma: no cover — covered by EvalSubAgent
+            # Don't fail the API call if rmtree hits a permission edge —
+            # the DB rows are already gone.
+            pass
+
+        return Response(status_code=204)
+
     # ─── Regression cases (slice 9 — frontend list) ─────────────────────
     @app.get("/api/regression")
     async def list_regression_cases(
@@ -763,6 +807,113 @@ def build_app() -> FastAPI:
         body_json = report.to_json()
         body_json["admin"] = admin_id
         return JSONResponse(body_json, status_code=status)
+
+    # ─── Admin DB browser (read-only — Feature 2) ───────────────────────
+    def _admin_db_visible_tables(conn) -> list[str]:
+        """Return user-table names safe to expose in the DB viewer.
+
+        Filters out:
+          * sqlite-internal tables (`sqlite_*`)
+          * sqlite-vec virtual table + its shadow tables — the vec0
+            virtual table doesn't tolerate plain `SELECT *` and the
+            shadow `*_chunks/_info/_rowids/_vector_chunks*` rows are
+            implementation detail, not browsable user data.
+          * Schema-migration bookkeeping (`_schema_migrations`).
+        """
+        rows = conn.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type = 'table' "
+            "  AND name NOT LIKE 'sqlite_%' "
+            "  AND name NOT LIKE '%_vec' "
+            "  AND name NOT LIKE '%_vec_chunks' "
+            "  AND name NOT LIKE '%_vec_info' "
+            "  AND name NOT LIKE '%_vec_rowids' "
+            "  AND name NOT LIKE '%_vec_vector_chunks%' "
+            "  AND name NOT LIKE '\\_%' ESCAPE '\\' "
+            "ORDER BY name"
+        ).fetchall()
+        return [r["name"] for r in rows]
+
+    @app.get("/api/admin/db/tables")
+    async def admin_db_tables(
+        admin_id: str = Depends(require_admin),
+    ) -> JSONResponse:
+        """List browsable user tables + their row counts (admin-only)."""
+        conn = get_connection()
+        try:
+            names = _admin_db_visible_tables(conn)
+            out = []
+            for name in names:
+                # Table name validated against sqlite_master via
+                # _admin_db_visible_tables — safe to interpolate.
+                row = conn.execute(
+                    f'SELECT COUNT(*) AS n FROM "{name}"'
+                ).fetchone()
+                out.append({"name": name, "row_count": int(row["n"])})
+        finally:
+            conn.close()
+        return JSONResponse(out)
+
+    @app.get("/api/admin/db/{table}")
+    async def admin_db_table(
+        table: str,
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+        admin_id: str = Depends(require_admin),
+    ) -> JSONResponse:
+        """Return rows of a single table (paginated, BLOB-safe).
+
+        - Validates `table` against the visible-tables allowlist; unknown
+          → 404 (NEVER interpolate raw user input into SQL).
+        - Caps `limit` at 200.
+        - Truncates oversize string/blob values (>2KB) to `<truncated>`.
+        - JSON-serializes `bytes` as `<binary len=N>` placeholders.
+        """
+        conn = get_connection()
+        try:
+            allowed = set(_admin_db_visible_tables(conn))
+            if table not in allowed:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"unknown or hidden table {table!r}",
+                )
+            # Safe — name is allowlisted.
+            total_row = conn.execute(
+                f'SELECT COUNT(*) AS n FROM "{table}"'
+            ).fetchone()
+            total = int(total_row["n"])
+            cur = conn.execute(
+                f'SELECT * FROM "{table}" LIMIT ? OFFSET ?',
+                (limit, offset),
+            )
+            columns = [d[0] for d in cur.description] if cur.description else []
+            raw_rows = cur.fetchall()
+        finally:
+            conn.close()
+
+        def _safe(val: Any) -> Any:
+            if val is None or isinstance(val, (bool, int, float)):
+                return val
+            if isinstance(val, (bytes, bytearray, memoryview)):
+                return f"<binary len={len(bytes(val))}>"
+            if isinstance(val, str):
+                if len(val) > 2048:
+                    return "<truncated>"
+                return val
+            # Fallback for any odd sqlite type — repr it.
+            return repr(val)
+
+        rows = [[_safe(r[c]) for c in columns] for r in raw_rows]
+        return JSONResponse(
+            {
+                "table": table,
+                "columns": columns,
+                "rows": rows,
+                "total": total,
+                "limit": limit,
+                "offset": offset,
+            }
+        )
 
     # ─── SSE stream ─────────────────────────────────────────────────────
     @app.get("/api/conversations/{conversation_id}/stream")

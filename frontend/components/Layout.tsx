@@ -34,6 +34,7 @@ export default async function Layout({ children, requireRole }: LayoutProps) {
     { href: "/findings", label: "Findings" },
     { href: "/regression", label: "Regression" },
     { href: "/threat-corpus", label: "Threat Corpus", adminOnly: true },
+    { href: "/db", label: "DB", adminOnly: true },
     { href: "/architecture", label: "Architecture" },
   ];
 

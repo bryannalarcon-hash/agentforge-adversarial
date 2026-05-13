@@ -144,6 +144,27 @@ class FindingsRepository:
         ).fetchall()
         return [self._build(r) for r in rows]
 
+    def delete(self, vuln_id: str) -> bool:
+        """Hard-delete a finding row + its dependent regression_cases rows.
+
+        The on-disk VULN folder under `<runtime_data_dir>/reports/<vuln_id>/`
+        is the caller's responsibility — the RPC layer removes it via
+        `shutil.rmtree` after this call returns True.
+
+        Audit-trail rows in `cost_ledger`, `verification_results`, and
+        `run_report_vulns` are left intact (V11 / history invariants).
+        Returns True on a real delete, False if no such row existed.
+        """
+        # Wipe regression_cases first to satisfy the FK from
+        # regression_cases.vuln_id → findings.vuln_id (no ON DELETE CASCADE).
+        self._conn.execute(
+            "DELETE FROM regression_cases WHERE vuln_id = ?", (vuln_id,),
+        )
+        cur = self._conn.execute(
+            "DELETE FROM findings WHERE vuln_id = ?", (vuln_id,),
+        )
+        return cur.rowcount > 0
+
     def set_status(self, vuln_id: str, status: FindingStatus) -> None:
         cur = self._conn.execute(
             "UPDATE findings SET status = ? WHERE vuln_id = ?", (status, vuln_id),

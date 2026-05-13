@@ -71,6 +71,11 @@ Thumbs.db
 
 # ── Dev-session-only artifacts ──────────────────────────────────────────
 wk3_graph*.png
+wk3_arch_slide.png
+wk3_appstack_slide.png
+
+# ── Slide decks (local-only working artifacts) ──────────────────────────
+*.pptx
 
 # ── Operational deployment log (local-only; per-operator history) ───────
 .deployment-log.md

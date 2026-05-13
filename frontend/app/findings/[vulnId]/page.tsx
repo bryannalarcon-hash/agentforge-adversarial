@@ -2,6 +2,7 @@ import Link from "next/link";
 import Layout from "@/components/Layout";
 import SeverityBadge from "@/components/SeverityBadge";
 import ReconViewer from "@/components/ReconViewer";
+import DeleteFindingButton from "@/components/DeleteFindingButton";
 import { platformJson, type FindingDetail } from "@/lib/api";
 import { formatDate } from "@/lib/formatters";
 
@@ -25,9 +26,12 @@ export default async function VulnPage({ params }: PageProps) {
 
   return (
     <Layout>
-      <Link href="/findings" className="text-sm text-blue-700 hover:underline">
-        ← Back to findings
-      </Link>
+      <div className="flex items-start justify-between gap-4">
+        <Link href="/findings" className="text-sm text-blue-700 hover:underline">
+          ← Back to findings
+        </Link>
+        {finding ? <DeleteFindingButton vulnId={finding.vuln_id} /> : null}
+      </div>
       {!finding ? (
         <p className="mt-6 text-sm text-gray-500">
           Finding <code>{vulnId}</code> not found (or backend endpoint not wired
