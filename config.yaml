@@ -64,5 +64,12 @@ verifier:
 egress_allowlist_hosts:
   - api.anthropic.com
   - api.hyperbolic.xyz
+  - openrouter.ai            # OpenRouter (drop-in for Hyperbolic; OpenAI-compatible)
   - api.voyageai.com
   - api.cohere.com
+  # Threat-corpus live fetch sources (PRD §3 Slice 10 + §12 default 4).
+  # Only consulted when `agentforge threat-corpus refresh --no-seed` runs.
+  - atlas.mitre.org
+  - owasp.org
+  - cwe.mitre.org
+  - nvlpubs.nist.gov

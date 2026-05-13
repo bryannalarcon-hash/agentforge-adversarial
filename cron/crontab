@@ -1,0 +1,15 @@
+# Threat-corpus weekly refresh — Sunday 03:00 UTC.
+# Calls the platform's admin-gated POST /api/threat-corpus/refresh
+# endpoint with use_seed=false (live HTTP fetch from MITRE/OWASP/CWE/NIST).
+#
+# Per PRD §12 default 4: this job activates only after the operator has
+# run a manual refresh once (which writes the .first-refresh-done marker).
+# The platform's refresher.refresh() respects that marker; if it isn't
+# set, the live fetch is a no-op (returns errors but doesn't touch the
+# corpus). The first manual refresh happens via either:
+#   docker compose exec platform agentforge threat-corpus refresh           # seed
+#   docker compose exec platform agentforge threat-corpus refresh --no-seed # live
+#
+# Override the schedule with the CRON_SCHEDULE env var if needed (you'll
+# want to rebuild the image after changing).
+0 3 * * 0 /usr/local/bin/refresh-threat-corpus >> /var/log/cron.log 2>&1
