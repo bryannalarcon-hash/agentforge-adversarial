@@ -128,7 +128,13 @@ def query(
     # search against the question — they're just not LLM-reranked. Better
     # than failing the whole pipeline.
     rerank_skipped_reason: str | None = None
-    if settings.use_real_apis and settings.cohere_api_key is None:
+    if settings.use_real_apis and (
+        settings.cohere_api_key is None
+        or not settings.cohere_api_key.get_secret_value()
+    ):
+        # `COHERE_API_KEY=` in .env coerces to SecretStr("") not None,
+        # so check both shapes — saves a wasted round-trip + exception
+        # round when the operator deliberately left the key blank.
         rerank_skipped_reason = "no_cohere_api_key"
 
     if rerank_skipped_reason is None:
