@@ -35,14 +35,17 @@ services:
     env_file:
       - .env
     environment:
-      # Override .env defaults so service URLs use compose-internal DNS.
+      # Compose-internal DNS defaults; user-set values in .env win because
+      # of the ${VAR:-default} substitution. Critical for swapping in real
+      # providers (e.g. OpenRouter for Hyperbolic) — set HYPERBOLIC_BASE_URL
+      # in .env and it flows through here.
       - PLATFORM_HOST=0.0.0.0
       - PLATFORM_PORT=8080
-      - LANGFUSE_HOST=http://mock-langfuse:18002
-      - HYPERBOLIC_BASE_URL=http://mock-hyperbolic:18001/v1
-      - ANTHROPIC_BASE_URL=http://mock-anthropic:18000
+      - LANGFUSE_HOST=${LANGFUSE_HOST:-http://mock-langfuse:18002}
+      - HYPERBOLIC_BASE_URL=${HYPERBOLIC_BASE_URL:-http://mock-hyperbolic:18001/v1}
+      - ANTHROPIC_BASE_URL=${ANTHROPIC_BASE_URL:-http://mock-anthropic:18000}
       - PARENT_RPC_URL=http://platform:8080
-      - SEED_TARGET_URL=http://mock-target:8300
+      - SEED_TARGET_URL=${SEED_TARGET_URL:-http://mock-target:8300}
     ports:
       - "8080:8080"
     depends_on:

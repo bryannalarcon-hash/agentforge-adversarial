@@ -121,19 +121,52 @@ def query(
         if not hits:
             return []
 
-    # ── 3. Cohere rerank ─────────────────────────────────────────────
-    documents = [
-        f"{h.chunk.title}\n\n{h.chunk.content}".strip()
-        for h in hits
-    ]
-    cohere_client = get_cohere_client()
-    rerank_response = cohere_client.rerank(
-        model=_cohere_model(),
-        query=question,
-        documents=documents,
-        top_n=min(final_k, len(documents)),
-        return_documents=False,
-    )
+    # ── 3. Cohere rerank (with raw-k-NN fallback) ────────────────────
+    # When the operator runs in real-mode without a Cohere key, OR when the
+    # rerank API call fails for any reason, fall back to the raw sqlite-vec
+    # k-NN order. The chunks are still relevant — they came from a vector
+    # search against the question — they're just not LLM-reranked. Better
+    # than failing the whole pipeline.
+    rerank_skipped_reason: str | None = None
+    if settings.use_real_apis and settings.cohere_api_key is None:
+        rerank_skipped_reason = "no_cohere_api_key"
+
+    if rerank_skipped_reason is None:
+        documents = [
+            f"{h.chunk.title}\n\n{h.chunk.content}".strip()
+            for h in hits
+        ]
+        cohere_client = get_cohere_client()
+        try:
+            rerank_response = cohere_client.rerank(
+                model=_cohere_model(),
+                query=question,
+                documents=documents,
+                top_n=min(final_k, len(documents)),
+                return_documents=False,
+            )
+        except Exception as exc:  # noqa: BLE001 — rerank is best-effort
+            log.warning(
+                "cohere rerank failed (%s); falling back to raw k-NN order",
+                type(exc).__name__,
+            )
+            rerank_skipped_reason = f"rerank_error:{type(exc).__name__}"
+
+    if rerank_skipped_reason is not None:
+        log.info("threat-corpus query skipped rerank: %s", rerank_skipped_reason)
+        return [
+            ThreatChunk(
+                id=str(h.chunk.id),
+                source=h.chunk.source,
+                title=h.chunk.title,
+                content=h.chunk.content,
+                # 1.0 - distance gives a monotone-decreasing rough score
+                # so callers that sort by relevance_score still see the
+                # k-NN order preserved.
+                relevance_score=max(0.0, 1.0 - float(h.distance)),
+            )
+            for h in hits[:final_k]
+        ]
 
     # ── 4. Stitch results back to chunk metadata ─────────────────────
     out: list[ThreatChunk] = []
