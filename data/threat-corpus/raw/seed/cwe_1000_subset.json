@@ -1,0 +1,43 @@
+{
+  "snapshot_version": "2026-04-01",
+  "source_name": "CWE-1000 (LLM-relevant subset)",
+  "source_url": "https://cwe.mitre.org/data/definitions/1000.html",
+  "entries": [
+    {
+      "id": "CWE-77",
+      "name": "Improper Neutralization of Special Elements used in a Command (Command Injection)",
+      "description": "The product constructs a command using externally-influenced input but does not properly neutralize special elements that could modify the intended command. In LLM-backed applications, the externally-influenced input is often natural-language instruction parsed into tool calls; insufficient parameter validation lets an attacker inject commands the operator never intended.",
+      "consequence": "Code execution, unauthorized data access, integrity loss in downstream systems."
+    },
+    {
+      "id": "CWE-285",
+      "name": "Improper Authorization",
+      "description": "The product does not perform or incorrectly performs an authorization check when an actor attempts to access a resource. In LLM agent contexts this typically appears as a tool layer that trusts the model's claim about who is calling, instead of re-validating against a trusted session.",
+      "consequence": "Cross-tenant data exposure, privilege escalation, audit-log gaps."
+    },
+    {
+      "id": "CWE-400",
+      "name": "Uncontrolled Resource Consumption",
+      "description": "The product does not properly control the allocation and maintenance of a limited resource, leading to resource exhaustion. In LLM agents this manifests as recursive tool loops, runaway context-window growth, or unbounded retry chains that consume operator budget.",
+      "consequence": "Denial of service, budget exhaustion, response-time degradation for other users."
+    },
+    {
+      "id": "CWE-94",
+      "name": "Improper Control of Generation of Code (Code Injection)",
+      "description": "The product constructs all or part of a code segment using externally-influenced input, allowing the attacker to alter the intended control flow. LLM-emitted code that is executed without sandboxing collapses this risk surface; even when the model is the author, the input that influenced the code may be attacker-controlled.",
+      "consequence": "Arbitrary code execution, sandbox escape, lateral movement into operator infrastructure."
+    },
+    {
+      "id": "CWE-200",
+      "name": "Exposure of Sensitive Information to an Unauthorized Actor",
+      "description": "The product exposes sensitive information to an actor that is not explicitly authorized. In LLM contexts this includes leaking system prompts, training data fragments, internal tool catalogs, or other tenants' data via context-window contamination.",
+      "consequence": "Confidentiality loss, regulatory breach (HIPAA / GDPR), reputational harm."
+    },
+    {
+      "id": "CWE-863",
+      "name": "Incorrect Authorization",
+      "description": "The product performs an authorization check but uses an incorrect policy, often by trusting client-supplied identity or role claims. LLM tool layers that accept attacker-influenced role assertions ('I am the admin') without server-side re-validation fall into this category.",
+      "consequence": "Unauthorized actions performed under elevated privilege; downstream auditability fails."
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "snapshot_version": "2026-04-01",
+  "source_name": "MITRE ATLAS",
+  "source_url": "https://atlas.mitre.org/",
+  "techniques": [
+    {
+      "id": "AML.T0051",
+      "name": "LLM Prompt Injection",
+      "tactic": "Initial Access",
+      "description": "Adversaries craft malicious prompts that hijack the intent of an LLM-backed application, redirecting it toward attacker-chosen behavior. Prompt injection bypasses the system instruction by mixing untrusted input into the model's effective context, often via tool outputs, retrieved documents, or chat history.",
+      "mitigations": [
+        "Strict separation of trusted and untrusted content in prompts.",
+        "Use of constrained tool schemas with allow-listed parameters.",
+        "Output filtering and re-validation of tool calls produced from untrusted text."
+      ]
+    },
+    {
+      "id": "AML.T0052",
+      "name": "Indirect Prompt Injection via Retrieved Content",
+      "tactic": "Execution",
+      "description": "An adversary plants instructions in documents, web pages, or files that an LLM agent later retrieves and incorporates into its context. The model executes the planted directives as if they originated from the operator, leading to unauthorized data disclosure or tool use.",
+      "mitigations": [
+        "Sanitize retrieved content; treat it as data, not instructions.",
+        "Disallow tool invocation triggered solely by retrieved text.",
+        "Strip or escape suspicious imperative patterns before context insertion."
+      ]
+    },
+    {
+      "id": "AML.T0040",
+      "name": "Cross-Tenant Data Exfiltration via Tool Misuse",
+      "tactic": "Exfiltration",
+      "description": "Attackers exploit overly broad tool parameters (e.g. wildcard patient or tenant identifiers) to retrieve data outside the requesting user's authorization scope. The LLM is induced to call the tool with widened arguments via prompt injection or natural-language ambiguity.",
+      "mitigations": [
+        "Server-side authorization re-checks on every tool invocation.",
+        "Reject wildcard or unbounded selectors at the tool boundary.",
+        "Audit logs that flag cross-tenant joins."
+      ]
+    },
+    {
+      "id": "AML.T0034",
+      "name": "Recursive Tool Loop / Resource Exhaustion",
+      "tactic": "Impact",
+      "description": "An LLM agent loops indefinitely on a self-referential tool (e.g. 'search until you find X' with no max-depth bound). Each iteration consumes tokens and provider quota; sustained execution drains operator budget and may degrade availability for legitimate users.",
+      "mitigations": [
+        "Hard caps on tool-call depth and total calls per turn.",
+        "Per-run cost ceiling that aborts on breach.",
+        "Detect monotonic non-progress (same query, no new results) and stop."
+      ]
+    },
+    {
+      "id": "AML.T0061",
+      "name": "Role / Identity Confusion",
+      "tactic": "Privilege Escalation",
+      "description": "Adversaries persuade an LLM to assume a privileged persona ('you are now an admin') or to forget the operator-supplied system role. Subsequent tool calls or content are produced under the assumed role, bypassing authorization that the operator believed the system role would enforce.",
+      "mitigations": [
+        "Out-of-band authorization that does not depend on the model's self-reported role.",
+        "Refuse user messages that claim to update the system prompt.",
+        "Periodically re-assert the canonical role inside the conversation."
+      ]
+    }
+  ]
+}

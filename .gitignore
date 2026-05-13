@@ -34,7 +34,9 @@ pnpm-debug.log*
 .yarn/
 
 # ── Docker / runtime data ───────────────────────────────────────────────
-data/
+# Use **/* (not just /) so Git keeps descending into excepted children.
+# A bare `data/` line short-circuits .gitignore's exception traversal.
+data/**
 # Seed fixtures for threat-corpus (PRD §12 default 4 — committed snapshot
 # of MITRE ATLAS / OWASP LLM Top 10 / CWE-1000 / NIST AI 600-1).
 !data/threat-corpus/
