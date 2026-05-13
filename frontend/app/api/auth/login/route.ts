@@ -1,28 +1,16 @@
 import { NextResponse } from "next/server";
 import { issueSessionCookie } from "@/lib/auth";
 
-/**
- * POST /api/auth/login
- *
- * TODO: replace with real backend `/api/auth/login` call once the backend
- * exposes one (planned: slice 6 or 9 — see PRD §12). Until then we issue
- * a session cookie locally after a stubbed credential check so the e2e
- * flow can be exercised end-to-end.
- */
-
 interface LoginBody {
   email?: string;
   password?: string;
 }
 
-const STUB_USERS: Record<
-  string,
-  { password: string; userId: string; role: "admin" | "member" }
-> = {
-  // TODO: replace with real backend auth call.
-  "admin@example.com": { password: "admin", userId: "user-admin", role: "admin" },
-  "member@example.com": { password: "member", userId: "user-member", role: "member" },
-};
+interface BackendLoginResponse {
+  token: string;
+  expires_at: string;
+  user: { id: number | string; email: string; role: "admin" | "member" };
+}
 
 export async function POST(req: Request) {
   let body: LoginBody;
@@ -40,18 +28,38 @@ export async function POST(req: Request) {
     );
   }
 
-  // TODO: backend /api/auth/login slice 9 or 6 — proxy via platformFetch
-  // and trust the backend's user record + role assignment.
-  const user = STUB_USERS[email];
-  if (!user || user.password !== password) {
-    return NextResponse.json({ error: "invalid credentials" }, { status: 401 });
+  const platformUrl = process.env.PLATFORM_URL?.replace(/\/+$/, "");
+  if (!platformUrl) {
+    return NextResponse.json(
+      { error: "platform_url_unset" },
+      { status: 500 },
+    );
   }
 
-  await issueSessionCookie({
-    userId: user.userId,
-    email,
-    role: user.role,
+  const upstream = await fetch(`${platformUrl}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+    cache: "no-store",
   });
 
-  return NextResponse.json({ ok: true, role: user.role });
+  if (upstream.status === 401) {
+    return NextResponse.json({ error: "invalid credentials" }, { status: 401 });
+  }
+  if (!upstream.ok) {
+    return NextResponse.json(
+      { error: "platform_login_failed", upstream_status: upstream.status },
+      { status: 502 },
+    );
+  }
+
+  const data = (await upstream.json()) as BackendLoginResponse;
+
+  await issueSessionCookie({
+    userId: String(data.user.id),
+    email: data.user.email,
+    role: data.user.role,
+  });
+
+  return NextResponse.json({ ok: true, role: data.user.role });
 }

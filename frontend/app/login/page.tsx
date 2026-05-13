@@ -14,7 +14,7 @@ function LoginForm() {
   const params = useSearchParams();
   const next = params.get("next") || "/";
 
-  const [email, setEmail] = useState("admin@example.com");
+  const [email, setEmail] = useState("admin@agentforge.local");
   const [password, setPassword] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -47,9 +47,8 @@ function LoginForm() {
     <main className="mx-auto mt-24 max-w-sm px-4">
       <h1 className="text-2xl font-semibold">Sign in to AgentForge</h1>
       <p className="mt-2 text-xs text-gray-500">
-        Stub auth: <code>admin@example.com</code>/<code>admin</code> or{" "}
-        <code>member@example.com</code>/<code>member</code>. Real backend
-        auth lands in a follow-up slice.
+        Default seeded admin (rotate immediately):{" "}
+        <code>admin@agentforge.local</code>/<code>admin</code>.
       </p>
       <form onSubmit={onSubmit} className="mt-6 space-y-3">
         <label className="block">

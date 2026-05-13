@@ -154,6 +154,33 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ─── Platform endpoints ────────────────────────────────────────────
+    if (path === "/api/auth/login" && method === "POST") {
+      // Mirrors the backend's POST /api/auth/login (slice 9). The frontend
+      // route handler proxies to PLATFORM_URL/api/auth/login; this mock
+      // accepts the two e2e-only stub credentials from slice-8 fixtures.
+      let buf = "";
+      req.on("data", (c) => { buf += c; });
+      req.on("end", () => {
+        let body = {};
+        try { body = JSON.parse(buf || "{}"); } catch { /* keep empty */ }
+        const email = (body.email || "").trim().toLowerCase();
+        const password = body.password || "";
+        const stub = {
+          "admin@example.com": { id: "user-admin", role: "admin", password: "admin" },
+          "member@example.com": { id: "user-member", role: "member", password: "member" },
+        }[email];
+        if (!stub || stub.password !== password) {
+          json(res, 401, { detail: "invalid_credentials" });
+          return;
+        }
+        json(res, 200, {
+          token: "mock-token-" + stub.id,
+          expires_at: "2099-01-01T00:00:00Z",
+          user: { id: stub.id, email, role: stub.role },
+        });
+      });
+      return;
+    }
     if (path === "/api/conversations" && method === "GET") {
       json(
         res,
