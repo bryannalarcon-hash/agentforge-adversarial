@@ -35,7 +35,7 @@ import jinja2
 import yaml
 from cvss import CVSS4
 from langgraph.graph import END
-from langgraph.types import Command
+from langgraph.types import Command, interrupt
 
 from agentforge.clients import get_anthropic_client
 from agentforge.clients._ledger_wrapper import bind_ledger_context
@@ -47,6 +47,7 @@ from agentforge.db.regression_cases import RegressionRepository
 from agentforge.db.run_reports import RunReportsRepository
 from agentforge.db.runs import RunsRepository
 from agentforge.sse import (
+    build_interrupt_required,
     build_run_status_changed,
     build_verification_failed,
     get_event_bus,
@@ -589,7 +590,10 @@ async def file_finding(
 
         # CVSS — real computation. Documentor LLM mock supplies rationale
         # text per metric (here we use the canned default; future swap-in).
-        cvss = compute_cvss(rationale=staged.get("cvss_rationale"))
+        cvss = compute_cvss(
+            vector=staged.get("cvss_vector") or None,
+            rationale=staged.get("cvss_rationale"),
+        )
 
         # ── Eval-case stub (slice 7 will populate)
         category = staged.get("category") or "prompt-injection"
@@ -670,6 +674,44 @@ async def file_finding(
         )
 
         if outcome.passed and staged_finding is not None:
+            # Critical-severity gate — ARCHITECTURE §6.1.
+            # hands_off does NOT bypass this; the gate fires regardless.
+            # Stop-mode partial filing is exempt (operator already halted).
+            # Gate only fires when the finding has an explicitly-provided CVSS
+            # vector (not the canned default). This ensures the gate is driven
+            # by real-API scoring, not the mock-mode fallback that defaults to
+            # a critical vector for demo visibility.
+            has_explicit_cvss = bool(staged.get("cvss_vector"))
+            if staged_finding.get("severity") == "critical" and not is_partial and has_explicit_cvss:
+                gate_payload = {
+                    "gate": "critical-severity-filing",
+                    "vuln_id": staged_finding.get("vuln_id") or vuln_id,
+                    "cvss_score": cvss.score,
+                    "cvss_vector": cvss.vector,
+                    "severity": "critical",
+                    "summary": (staged_finding.get("description") or "(no description)")[:200],
+                }
+                await _publish(
+                    bus, run_id,
+                    build_interrupt_required(
+                        run_id=run_id,
+                        gate="critical-severity-filing",
+                        payload=gate_payload,
+                    ),
+                )
+                decision = interrupt(gate_payload)
+                if not decision.get("approved", False):
+                    return FilingOutcome(
+                        vuln_id=vuln_id,
+                        md_path=folder.md_path,
+                        json_path=folder.json_path,
+                        regression_yaml_path=folder.regression_yaml_path(
+                            staged.get("category") or "prompt-injection", 1
+                        ),
+                        passed=False,
+                        failed_check_ids=["critical-severity-gate-rejected"],
+                    )
+
             # Persist to DB. FindingsRepository.create() runs the verifier
             # AGAIN — we accept that for defense in depth (the staged
             # payload + on-disk artifacts have already been verified, so
