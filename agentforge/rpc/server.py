@@ -624,9 +624,9 @@ def build_app() -> FastAPI:
                     "at": r["created_at"],
                 })
             for r in conn.execute(
-                "SELECT agent_type, category, container_id, started_at, "
-                "finished_at, status, output_json FROM subagent_invocations "
-                "WHERE run_id = ? ORDER BY id ASC",
+                "SELECT agent_type, category, container_id, instance_id, "
+                "started_at, finished_at, status, output_json "
+                "FROM subagent_invocations WHERE run_id = ? ORDER BY id ASC",
                 (run_row.id,),
             ).fetchall():
                 timeline.append({
@@ -634,6 +634,9 @@ def build_app() -> FastAPI:
                     "agent": r["agent_type"],
                     "category": r["category"],
                     "container_id": r["container_id"],
+                    # Q-031: surface the per-spawn instance_id so the
+                    # frontend can key the activity registry row.
+                    "instance_id": r["instance_id"],
                     "status": r["status"],
                     "started_at": r["started_at"],
                     "finished_at": r["finished_at"],
