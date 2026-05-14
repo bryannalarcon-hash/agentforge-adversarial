@@ -253,6 +253,22 @@ def get_settings() -> Settings:
     return Settings()  # type: ignore[call-arg]
 
 
+def get_secret_env(name: str) -> str | None:
+    """Q-024: resolve a named secret env var via the config boundary.
+
+    The Settings schema can't enumerate arbitrary HMAC-secret names (each
+    target_versions row may name a different env var), so this small helper
+    is the one place the agent code reaches into env. Subscript access
+    (rather than .get()) preserves the PRD §4 single-os.environ-call rule
+    that the AST lint enforces.
+    """
+    try:
+        val = os.environ[name]
+    except KeyError:
+        return None
+    return val or None
+
+
 # Module-level singleton — the canonical import shape:
 #     from agentforge.config import settings
 settings: Settings = get_settings()

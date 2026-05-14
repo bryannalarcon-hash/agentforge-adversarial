@@ -86,6 +86,14 @@ class SubAgentTask(BaseModel):
     # parent didn't resolve the integer id (e.g. tests, out-of-band runs).
     db_run_id: int | None = Field(default=None)
 
+    # Q-024: per-target auth config. The dispatcher resolves the secret from
+    # the named env var and injects it here; the secret never enters the DB.
+    # auth_scheme='none' (default) → no headers added → mock-target keeps working.
+    auth_scheme: str = Field(default="none")
+    auth_secret: str | None = Field(default=None)
+    site_id: str | None = Field(default=None)
+    clinician_role: str | None = Field(default=None)
+
 
 def _read_env_or_raise(name: str) -> str:
     val = os.environ.get(name)

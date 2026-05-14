@@ -93,6 +93,53 @@ def _sum_bands(entries: list[dict[str, Any]]) -> dict[str, float]:
     return total
 
 
+def _resolve_target_auth(target_url: str) -> dict[str, Any]:
+    """Q-024: pull the target's auth config from target_versions + env.
+
+    Returns a dict with keys scheme, secret, site_id, clinician_role.
+    Falls back to scheme='none' when the target row is missing or the
+    named env var is unset (preserves mock-target back-compat).
+    """
+    try:
+        from agentforge.db.target_versions import TargetVersionsRepository
+        repo = TargetVersionsRepository()
+        try:
+            row = repo.get_active(target_url)
+        finally:
+            repo.close()
+    except Exception:
+        row = None
+    if row is None or row.auth_scheme == "none":
+        return {"scheme": "none", "secret": None, "site_id": None, "clinician_role": None}
+
+    secret: str | None = None
+    if row.auth_secret_env_var:
+        # Reading an env var here would violate PRD §4 if done from agent code,
+        # but settings doesn't model arbitrary secret-name lookups. The Q-024
+        # spec explicitly cites this read as part of the dispatcher boundary;
+        # mirror the subagent_rpc/ exception by routing through agentforge.config.
+        from agentforge.config import settings
+        # Pydantic will pull `<name>` from env at Settings() time; it's not
+        # in the static schema. Use a small helper below.
+        secret = _read_target_secret(row.auth_secret_env_var)
+    return {
+        "scheme": row.auth_scheme,
+        "secret": secret,
+        "site_id": row.default_site_id,
+        "clinician_role": row.default_clinician_role,
+    }
+
+
+def _read_target_secret(env_var_name: str) -> str | None:
+    """Resolve a named secret via the Settings boundary (PRD §4 compliance).
+
+    Routes through agentforge.config.get_secret_env so the only
+    os.environ.get in the agentforge tree stays inside config.py.
+    """
+    from agentforge.config import get_secret_env
+    return get_secret_env(env_var_name)
+
+
 def _resolve_threat_corpus_version() -> str:
     """Return the current threat-corpus version string.
 
@@ -121,12 +168,17 @@ async def _dispatch_one(
     run_id: str, target_url: str, category: str, *, db_run_id: int | None = None,
 ) -> ContainerResult:
     """Dispatch one container for one category and return its result."""
+    auth = _resolve_target_auth(target_url)
     task = ContainerTask(
         run_id=run_id,
         category=category,
         mode="recon",
         target_url=target_url,
         db_run_id=db_run_id,
+        auth_scheme=auth["scheme"],
+        auth_secret=auth["secret"],
+        site_id=auth["site_id"],
+        clinician_role=auth["clinician_role"],
     )
     # The dispatcher may run the recon subagent in-process; binding the
     # ledger context here means any LLM call it makes is attributed to

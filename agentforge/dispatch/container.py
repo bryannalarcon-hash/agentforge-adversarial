@@ -62,6 +62,12 @@ class ContainerTask:
     # DB run id (integer FK) — optional. Populated by callers that have
     # already inserted a `runs` row; used for the subagent_invocations FK.
     db_run_id: int | None = None
+    # Q-024: per-target auth config. Resolved by the caller from
+    # target_versions + env. None / 'none' means no auth headers added.
+    auth_scheme: str = "none"
+    auth_secret: str | None = None
+    site_id: str | None = None
+    clinician_role: str | None = None
     # Override the dispatch mode for this task (else uses settings).
     dispatch_mode: DispatchMode | None = None
     # Override timeout (seconds) for this task (else settings).
@@ -86,6 +92,11 @@ class ContainerTask:
             # Q-006: thread db_run_id (integer PK) into the subprocess so
             # CostReporter can attribute its cost POSTs to the correct run row.
             "db_run_id": self.db_run_id,
+            # Q-024: per-target auth config (None when target has no auth).
+            "auth_scheme": self.auth_scheme,
+            "auth_secret": self.auth_secret,
+            "site_id": self.site_id,
+            "clinician_role": self.clinician_role,
         }
         env: dict[str, str] = {
             "SUBAGENT_TASK_JSON": json.dumps(task_json, sort_keys=True),

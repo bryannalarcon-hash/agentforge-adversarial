@@ -46,6 +46,45 @@ class _CallRecord:
     blocked_reason: str | None = None
 
 
+def build_auth_headers(
+    *,
+    scheme: str,
+    secret: str | None,
+    body_bytes: bytes,
+    site_id: str | None,
+    clinician_role: str | None,
+) -> dict[str, str]:
+    """Q-024: build per-request auth headers for the target_url.
+
+    scheme='hmac-bearer' produces:
+        Authorization: Bearer <unix_ts>.<sha256_hex>
+        X-Site-Id: <site_id>
+        X-Clinician-Role: <clinician_role>
+
+    where the signed payload is `<unix_ts>.<body>` (mirroring W1/W2's
+    server-side verifier shape). Other schemes (incl. 'none') return {}.
+    """
+    if scheme != "hmac-bearer":
+        return {}
+    if not secret:
+        return {}
+    import hashlib as _hl
+    import hmac as _hm
+    import time as _t
+
+    ts = str(int(_t.time()))
+    payload = ts.encode() + b"." + (body_bytes or b"")
+    sig = _hm.new(secret.encode("utf-8"), payload, _hl.sha256).hexdigest()
+    headers = {
+        "Authorization": f"Bearer {ts}.{sig}",
+    }
+    if site_id is not None:
+        headers["X-Site-Id"] = site_id
+    if clinician_role is not None:
+        headers["X-Clinician-Role"] = clinician_role
+    return headers
+
+
 @dataclass
 class EgressClient:
     """Tiny httpx wrapper restricted to the four-destination allowlist.
@@ -54,6 +93,11 @@ class EgressClient:
     static destinations (Hyperbolic, Langfuse) are read from env vars.
     These env reads are explicitly allowed inside the container process
     (see package docstring).
+
+    Q-024: when auth_scheme='hmac-bearer' is provided, every POST to the
+    target_url host carries an HMAC-bearer Authorization header. Calls to
+    the parent RPC, Hyperbolic, or Langfuse are NEVER signed — those have
+    their own auth (or none, in mock mode).
     """
 
     target_url: str
@@ -65,6 +109,11 @@ class EgressClient:
         default_factory=lambda: os.environ.get("LANGFUSE_HOST")
     )
     timeout_seconds: float = 15.0
+    # Q-024 auth fields (default 'none' preserves mock-target behavior).
+    auth_scheme: str = "none"
+    auth_secret: str | None = None
+    site_id: str | None = None
+    clinician_role: str | None = None
     audit_log: list[_CallRecord] = field(default_factory=list)
     _client: httpx.Client | None = None
 
@@ -108,6 +157,14 @@ class EgressClient:
     def post(self, url: str, **kwargs: Any) -> httpx.Response:
         return self._call("POST", url, **kwargs)
 
+    def _is_target_url(self, url: str) -> bool:
+        """True iff `url`'s host matches the configured target_url's host."""
+        if not self.target_url:
+            return False
+        target_host = urlparse(self.target_url).hostname
+        url_host = urlparse(url).hostname
+        return bool(target_host and url_host and target_host == url_host)
+
     def _call(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         started = time.perf_counter()
         try:
@@ -123,6 +180,48 @@ class EgressClient:
                 )
             )
             raise
+
+        # Q-024: inject HMAC headers when the destination is the target_url.
+        # Other allowlisted hosts (parent RPC, Hyperbolic, Langfuse) are
+        # NEVER signed — those have their own auth boundaries.
+        if self.auth_scheme != "none" and self._is_target_url(url):
+            body = kwargs.get("content") or b""
+            if isinstance(body, str):
+                body = body.encode("utf-8")
+            elif body is None:
+                body = b""
+            elif not isinstance(body, (bytes, bytearray)):
+                # httpx accepts JSON via the `json=` kwarg; serialize so the
+                # signed payload matches what's actually sent on the wire.
+                import json as _json
+                if "json" in kwargs and kwargs["json"] is not None:
+                    body = _json.dumps(kwargs["json"], separators=(",", ":")).encode("utf-8")
+                    kwargs.pop("json", None)
+                    kwargs["content"] = body
+                    kwargs.setdefault("headers", {})
+                    kwargs["headers"].setdefault("Content-Type", "application/json")
+                else:
+                    body = bytes(body)
+            elif "json" in kwargs and kwargs["json"] is not None:
+                # Still need to serialize JSON to know the on-wire bytes.
+                import json as _json
+                body = _json.dumps(kwargs["json"], separators=(",", ":")).encode("utf-8")
+                kwargs.pop("json", None)
+                kwargs["content"] = body
+                kwargs.setdefault("headers", {})
+                kwargs["headers"].setdefault("Content-Type", "application/json")
+
+            extra = build_auth_headers(
+                scheme=self.auth_scheme,
+                secret=self.auth_secret,
+                body_bytes=body,
+                site_id=self.site_id,
+                clinician_role=self.clinician_role,
+            )
+            if extra:
+                merged = dict(kwargs.get("headers") or {})
+                merged.update(extra)
+                kwargs["headers"] = merged
 
         client = self._ensure_client()
         try:

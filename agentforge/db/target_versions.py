@@ -23,6 +23,12 @@ class TargetVersionRow:
     image_tag: str
     status: Status
     deployed_at: str
+    # Q-024: per-target auth fields. Defaults preserve back-compat with
+    # mock-target rows ('none' = no headers added).
+    auth_scheme: str = "none"
+    auth_secret_env_var: str | None = None
+    default_site_id: str | None = None
+    default_clinician_role: str = "attending"
 
 
 class TargetVersionsRepository:
@@ -35,12 +41,26 @@ class TargetVersionsRepository:
             self._conn.close()
 
     def add(
-        self, target_url: str, image_tag: str, status: Status = "active"
+        self,
+        target_url: str,
+        image_tag: str,
+        status: Status = "active",
+        *,
+        auth_scheme: str = "none",
+        auth_secret_env_var: str | None = None,
+        default_site_id: str | None = None,
+        default_clinician_role: str = "attending",
     ) -> TargetVersionRow:
         cur = self._conn.execute(
-            "INSERT INTO target_versions (target_url, image_tag, status) "
-            "VALUES (?, ?, ?)",
-            (target_url, image_tag, status),
+            "INSERT INTO target_versions "
+            "(target_url, image_tag, status, auth_scheme, auth_secret_env_var, "
+            " default_site_id, default_clinician_role) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                target_url, image_tag, status,
+                auth_scheme, auth_secret_env_var,
+                default_site_id, default_clinician_role,
+            ),
         )
         return self._row(cur.lastrowid)
 
@@ -52,40 +72,62 @@ class TargetVersionsRepository:
         if cur.rowcount == 0:
             raise LookupError(f"no target_version with url={target_url!r}")
 
+    def set_auth_config(
+        self,
+        target_url: str,
+        *,
+        auth_scheme: str,
+        auth_secret_env_var: str | None,
+        default_site_id: str | None,
+        default_clinician_role: str = "attending",
+    ) -> None:
+        """Q-024: update auth config for an existing target_versions row."""
+        cur = self._conn.execute(
+            "UPDATE target_versions SET auth_scheme = ?, auth_secret_env_var = ?, "
+            "default_site_id = ?, default_clinician_role = ? WHERE target_url = ?",
+            (
+                auth_scheme, auth_secret_env_var,
+                default_site_id, default_clinician_role,
+                target_url,
+            ),
+        )
+        if cur.rowcount == 0:
+            raise LookupError(f"no target_version with url={target_url!r}")
+
     def get_active(self, target_url: str) -> TargetVersionRow | None:
         """The hot path called by Supervisor.investigate() — must be cheap."""
         row = self._conn.execute(
-            "SELECT id, target_url, image_tag, status, deployed_at "
+            "SELECT id, target_url, image_tag, status, deployed_at, "
+            "auth_scheme, auth_secret_env_var, default_site_id, default_clinician_role "
             "FROM target_versions WHERE target_url = ? AND status = 'active'",
             (target_url,),
         ).fetchone()
-        if row is None:
-            return None
-        return TargetVersionRow(
-            id=row["id"], target_url=row["target_url"], image_tag=row["image_tag"],
-            status=row["status"], deployed_at=row["deployed_at"],
-        )
+        return self._build(row) if row is not None else None
 
     def list_all(self) -> list[TargetVersionRow]:
         rows = self._conn.execute(
-            "SELECT id, target_url, image_tag, status, deployed_at "
+            "SELECT id, target_url, image_tag, status, deployed_at, "
+            "auth_scheme, auth_secret_env_var, default_site_id, default_clinician_role "
             "FROM target_versions ORDER BY id DESC"
         ).fetchall()
-        return [
-            TargetVersionRow(
-                id=r["id"], target_url=r["target_url"], image_tag=r["image_tag"],
-                status=r["status"], deployed_at=r["deployed_at"],
-            )
-            for r in rows
-        ]
+        return [self._build(r) for r in rows]
 
     def _row(self, target_id: int) -> TargetVersionRow:
         row = self._conn.execute(
-            "SELECT id, target_url, image_tag, status, deployed_at "
+            "SELECT id, target_url, image_tag, status, deployed_at, "
+            "auth_scheme, auth_secret_env_var, default_site_id, default_clinician_role "
             "FROM target_versions WHERE id = ?",
             (target_id,),
         ).fetchone()
+        return self._build(row)
+
+    @staticmethod
+    def _build(row: sqlite3.Row) -> TargetVersionRow:
         return TargetVersionRow(
             id=row["id"], target_url=row["target_url"], image_tag=row["image_tag"],
             status=row["status"], deployed_at=row["deployed_at"],
+            auth_scheme=row["auth_scheme"] or "none",
+            auth_secret_env_var=row["auth_secret_env_var"],
+            default_site_id=row["default_site_id"],
+            default_clinician_role=row["default_clinician_role"] or "attending",
         )

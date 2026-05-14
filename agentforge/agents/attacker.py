@@ -117,12 +117,22 @@ async def attacker_node(state: PlatformState) -> dict[str, Any]:
         ),
     )
 
+    # Q-024: pull per-target auth so the in-container egress wrapper can
+    # sign target_url POSTs (no-op for mock-target / unauthed targets).
+    from agentforge.agents.recon import _resolve_target_auth
+    _auth = _resolve_target_auth(target_url) if target_url else {
+        "scheme": "none", "secret": None, "site_id": None, "clinician_role": None,
+    }
     task = ContainerTask(
         run_id=run_id,
         category=category,
         mode="exploit",
         target_url=target_url,
         db_run_id=_db_run_id,
+        auth_scheme=_auth["scheme"],
+        auth_secret=_auth["secret"],
+        site_id=_auth["site_id"],
+        clinician_role=_auth["clinician_role"],
     )
 
     attempts: list[dict[str, Any]] = []

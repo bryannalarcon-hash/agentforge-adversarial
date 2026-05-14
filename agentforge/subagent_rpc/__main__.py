@@ -139,9 +139,14 @@ def main() -> int:
         return 4
 
     # ─── Step 2: build the egress client (allowlisted) ──────────────────
+    # Q-024: thread per-target auth so target_url POSTs carry HMAC headers.
     egress = EgressClient(
         target_url=task.target_url,
         parent_rpc_url=task.parent_rpc_url,
+        auth_scheme=task.auth_scheme,
+        auth_secret=task.auth_secret,
+        site_id=task.site_id,
+        clinician_role=task.clinician_role,
     )
     cost = CostReporter(
         egress=egress,
