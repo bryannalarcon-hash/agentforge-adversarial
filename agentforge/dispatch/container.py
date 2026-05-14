@@ -227,6 +227,10 @@ def dispatch_container_subprocess(task: ContainerTask) -> ContainerResult:
                 invocation_id,
                 status=result.status,
                 output=result.output,
+                # Q-034: stamp the dispatch backend + Docker container id
+                # (NULL for in-process; populated from `--cidfile` for docker).
+                backend=result.backend,
+                container_id=result.container_id,
             )
         except Exception:
             pass
@@ -412,18 +416,32 @@ def _run_docker(task: ContainerTask) -> ContainerResult:
     Build the docker run command exactly as PRD §3 Slice 4 specifies:
       docker run --rm \
         --network <subagent_network> \
+        --cidfile <tmp> \
         --env SUBAGENT_TASK_JSON=... \
         --env PARENT_RPC_URL=... \
         -e RUN_ID -e TRACE_ID -e CATEGORY \
         agentforge-subagent:<category>-<sha>
+
+    Q-034: `--cidfile` writes the container UUID to a temp path so the
+    dispatcher can stamp `subagent_invocations.container_id` with proof
+    that a sibling container actually spawned.
     """
+    import tempfile
     timeout = task.timeout_seconds or settings.container_dispatch_timeout_seconds
     image = _docker_image_tag(task)
     env_payload = task.env_payload()
 
+    # Q-034: --cidfile must point at a path that does NOT exist yet (Docker
+    # refuses to overwrite). Use tempfile.mkstemp then unlink so Docker can
+    # create it; we read + delete after the subprocess exits.
+    cidfile_fd, cidfile_path = tempfile.mkstemp(suffix=".cid", prefix="agentforge-")
+    os.close(cidfile_fd)
+    os.unlink(cidfile_path)
+
     cmd: list[str] = [
         "docker", "run", "--rm",
         "--network", settings.subagent_network,
+        "--cidfile", cidfile_path,
     ]
     for key, value in env_payload.items():
         cmd.extend(["--env", f"{key}={value}"])
@@ -471,6 +489,19 @@ def _run_docker(task: ContainerTask) -> ContainerResult:
     else:
         status = "failed"
 
+    # Q-034: read the container UUID Docker wrote to the cidfile.
+    container_id: str | None = None
+    try:
+        with open(cidfile_path, "r", encoding="utf-8") as _f:
+            container_id = _f.read().strip() or None
+    except FileNotFoundError:
+        container_id = None
+    finally:
+        try:
+            os.unlink(cidfile_path)
+        except FileNotFoundError:
+            pass
+
     return ContainerResult(
         task=task,
         exit_code=completed.returncode,
@@ -479,6 +510,7 @@ def _run_docker(task: ContainerTask) -> ContainerResult:
         stdout=completed.stdout,
         stderr=completed.stderr,
         backend="docker",
+        container_id=container_id,
     )
 
 

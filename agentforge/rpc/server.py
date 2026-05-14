@@ -1530,6 +1530,36 @@ def build_app() -> FastAPI:
         except Exception:
             pass
 
+        # Q-034: surface per-invocation dispatch backend + container_id so
+        # the Q-021/Q-032 Playwright specs can assert each row used the
+        # expected backend ('docker' in prod, 'in-process' for tests).
+        subagent_invocations: list[dict[str, Any]] = []
+        try:
+            conn = get_connection()
+            try:
+                rows = conn.execute(
+                    "SELECT id, agent_type, category, instance_id, container_id, "
+                    "backend, status, started_at, finished_at "
+                    "FROM subagent_invocations WHERE run_id = ? ORDER BY id ASC",
+                    (row.id,),
+                ).fetchall()
+                for r in rows:
+                    subagent_invocations.append({
+                        "id": r["id"],
+                        "agent_type": r["agent_type"],
+                        "category": r["category"],
+                        "instance_id": r["instance_id"],
+                        "container_id": r["container_id"],
+                        "backend": r["backend"],
+                        "status": r["status"],
+                        "started_at": r["started_at"],
+                        "finished_at": r["finished_at"],
+                    })
+            finally:
+                conn.close()
+        except Exception:
+            pass
+
         return JSONResponse({
             "run_id": row.run_id,
             "status": row.status,
@@ -1542,6 +1572,7 @@ def build_app() -> FastAPI:
             "cost_total_usd": round(cost, 6),
             "finding_count": finding_count,
             "verification_failed_count": verification_failed_count,
+            "subagent_invocations": subagent_invocations,
         })
 
     @app.post("/api/webhooks/deploy")

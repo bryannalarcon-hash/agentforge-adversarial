@@ -32,6 +32,9 @@ class SubagentInvocationRow:
     status: InvocationStatus
     output: dict[str, Any] | None
     instance_id: str | None = None
+    # Q-034: which dispatch backend produced this row. NULL on rows that
+    # predate migration 009; new dispatches always stamp it.
+    backend: str | None = None
 
 
 class SubagentInvocationsRepository:
@@ -66,21 +69,34 @@ class SubagentInvocationsRepository:
         *,
         status: InvocationStatus,
         output: dict[str, Any] | None = None,
+        backend: str | None = None,
+        container_id: str | None = None,
     ) -> SubagentInvocationRow:
+        """Q-034: `backend` records 'docker'|'in-process'; `container_id`
+        carries the Docker container UUID (NULL for in-process). Both are
+        optional so callers that haven't migrated keep working."""
         self._conn.execute(
             "UPDATE subagent_invocations SET "
             "status = ?, "
             "finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), "
-            "output_json = ? "
+            "output_json = ?, "
+            "backend = COALESCE(?, backend), "
+            "container_id = COALESCE(?, container_id) "
             "WHERE id = ?",
-            (status, json.dumps(output) if output is not None else None, invocation_id),
+            (
+                status,
+                json.dumps(output) if output is not None else None,
+                backend,
+                container_id,
+                invocation_id,
+            ),
         )
         return self._row(invocation_id)
 
     def list_for_run(self, run_id: int) -> list[SubagentInvocationRow]:
         rows = self._conn.execute(
             "SELECT id, run_id, agent_type, category, container_id, "
-            "started_at, finished_at, status, output_json, instance_id "
+            "started_at, finished_at, status, output_json, instance_id, backend "
             "FROM subagent_invocations WHERE run_id = ? ORDER BY id ASC",
             (run_id,),
         ).fetchall()
@@ -89,7 +105,7 @@ class SubagentInvocationsRepository:
     def _row(self, pk: int) -> SubagentInvocationRow:
         row = self._conn.execute(
             "SELECT id, run_id, agent_type, category, container_id, "
-            "started_at, finished_at, status, output_json, instance_id "
+            "started_at, finished_at, status, output_json, instance_id, backend "
             "FROM subagent_invocations WHERE id = ?",
             (pk,),
         ).fetchone()
@@ -97,11 +113,15 @@ class SubagentInvocationsRepository:
 
     @staticmethod
     def _build(row: sqlite3.Row) -> SubagentInvocationRow:
-        # Migration 007 added `instance_id`; tolerate older rows where it's NULL.
+        # Migration 007 added `instance_id`; migration 009 added `backend`.
         try:
             instance_id = row["instance_id"]
         except (IndexError, KeyError):
             instance_id = None
+        try:
+            backend = row["backend"]
+        except (IndexError, KeyError):
+            backend = None
         return SubagentInvocationRow(
             id=row["id"], run_id=row["run_id"],
             agent_type=row["agent_type"], category=row["category"],
@@ -110,4 +130,5 @@ class SubagentInvocationsRepository:
             status=row["status"],
             output=json.loads(row["output_json"]) if row["output_json"] else None,
             instance_id=instance_id,
+            backend=backend,
         )
