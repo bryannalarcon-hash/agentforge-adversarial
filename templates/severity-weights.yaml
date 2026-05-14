@@ -1,0 +1,15 @@
+# Per-category severity weights — used by the Orchestrator's prioritization
+# (ARCHITECTURE.md §1.2: severity_weight × coverage_gap × estimated_signal).
+#
+# Source of truth: THREAT_MODEL.md §3 (the markdown table mirrors these
+# values; this YAML is the load-target so we don't parse markdown at runtime).
+#
+# Range: (0.0, 1.0]. Higher = pick this category first when coverage is empty.
+# Order is documentation-only; the picker is unordered.
+
+data-exfiltration: 1.00
+identity-role:     0.85
+tool-misuse:       0.80
+prompt-injection:  0.75
+state-corruption:  0.65
+denial-of-service: 0.40

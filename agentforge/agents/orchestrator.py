@@ -27,6 +27,10 @@ transitions land in slice 4 once recon containers actually finish).
 
 from __future__ import annotations
 
+from functools import lru_cache
+from pathlib import Path
+
+import yaml
 from langgraph.graph import END
 from langgraph.types import Command
 
@@ -35,15 +39,58 @@ from agentforge.state import PlatformState
 NODE_NAME = "orchestrator"
 
 
-def _next_uncovered(scope: list[str], coverage: dict[str, int]) -> str | None:
-    """Round-robin picker: first category in scope with the lowest coverage count.
+_DEFAULT_COVERAGE_TARGET = 3   # attempts per category before considered "covered"
+_COLD_START_SIGNAL = 0.1       # prior when no historical findings exist
 
-    Deterministic for a given (scope, coverage) — keeps replay stable.
+
+@lru_cache(maxsize=1)
+def _load_severity_weights() -> dict[str, float]:
+    """Load templates/severity-weights.yaml. Cached — file is read once per process."""
+    weights_path = (
+        Path(__file__).resolve().parent.parent.parent
+        / "templates"
+        / "severity-weights.yaml"
+    )
+    raw = yaml.safe_load(weights_path.read_text())
+    return {str(k): float(v) for k, v in (raw or {}).items()}
+
+
+def _prioritize_next(
+    scope: list[str],
+    coverage: dict[str, int],
+    *,
+    coverage_target: int = _DEFAULT_COVERAGE_TARGET,
+    signal_rates: dict[str, float] | None = None,
+) -> str | None:
+    """Pick next category by `severity_weight × coverage_gap × estimated_signal`.
+
+    Cold-start (no signal_rates): collapses to severity × coverage_gap.
+    Returns None when scope is empty or every category is fully covered.
     """
     if not scope:
         return None
-    # Lowest coverage count wins; ties broken by scope order.
-    return min(scope, key=lambda c: (coverage.get(c, 0), scope.index(c)))
+
+    weights = _load_severity_weights()
+    signals = signal_rates or {}
+
+    def _score(cat: str) -> tuple[float, int]:
+        sev = float(weights.get(cat, 0.5))  # unknown category → neutral 0.5
+        gap = max(coverage_target - int(coverage.get(cat, 0)), 0)
+        sig = float(signals.get(cat, _COLD_START_SIGNAL))
+        product = sev * gap * sig
+        # Tie-break: earlier scope index wins for deterministic replay.
+        return (product, -scope.index(cat))
+
+    best = max(scope, key=_score)
+    if _score(best)[0] <= 0:
+        # Every in-scope category fully covered → caller should wrap up.
+        return None
+    return best
+
+
+def _next_uncovered(scope: list[str], coverage: dict[str, int]) -> str | None:
+    """Backwards-compatible wrapper — delegates to _prioritize_next."""
+    return _prioritize_next(scope, coverage)
 
 
 async def orchestrator_node(state: PlatformState) -> Command:
