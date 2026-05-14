@@ -173,6 +173,26 @@ def main() -> int:
             sys.stderr.write(f"[subagent_rpc] unsupported mode '{task.mode}'\n")
             return 4
 
+        # ─── Step 4.5: regex output filter (ARCHITECTURE §6.6 layer 1).
+        # Quarantine outputs containing credentials or destructive shell text
+        # before they reach the parent. Layer 2 (classifier) is invoked only
+        # on outputs > 200 chars and only for non-recon modes (recon outputs
+        # are JSON schemas, not free-form text).
+        try:
+            from agentforge.subagent_rpc.output_filter import regex_filter
+            payload_str = json.dumps(payload, sort_keys=True) if isinstance(payload, dict) else str(payload)
+            filt = regex_filter(payload_str)
+            if not filt["clean"]:
+                sys.stderr.write(
+                    f"[subagent_rpc] output quarantined by regex_filter: "
+                    f"{[h['pattern_name'] for h in filt['hits']]}\n"
+                )
+                # Exit code 2 maps to status='quarantined' in the parent.
+                return 2
+        except Exception as exc:
+            # Filter must never crash the dispatcher — log and continue.
+            sys.stderr.write(f"[subagent_rpc] output_filter error (non-fatal): {exc}\n")
+
         # ─── Step 5: validate before printing ───────────────────────────
         try:
             if task.mode == "recon":
