@@ -43,6 +43,8 @@ export interface SubagentStartedEvent extends BaseEvent {
   agent: AgentName;
   category: string;
   container_id: string;
+  /** Q-031: `<agent>-<category>-<seq>` — unique per spawn within a run. */
+  instance_id: string;
 }
 
 export interface SubagentFinishedEvent extends BaseEvent {
@@ -51,6 +53,8 @@ export interface SubagentFinishedEvent extends BaseEvent {
   category: string;
   status: SubagentStatus;
   cost_usd: number;
+  /** Q-031: must match the `instance_id` of the corresponding `started` event. */
+  instance_id: string;
 }
 
 export interface FindingDiscoveredEvent extends BaseEvent {

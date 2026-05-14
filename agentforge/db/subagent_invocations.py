@@ -31,6 +31,7 @@ class SubagentInvocationRow:
     finished_at: str | None
     status: InvocationStatus
     output: dict[str, Any] | None
+    instance_id: str | None = None
 
 
 class SubagentInvocationsRepository:
@@ -49,12 +50,13 @@ class SubagentInvocationsRepository:
         agent_type: AgentType,
         category: str | None = None,
         container_id: str | None = None,
+        instance_id: str | None = None,
     ) -> SubagentInvocationRow:
         cur = self._conn.execute(
             "INSERT INTO subagent_invocations "
-            "(run_id, agent_type, category, container_id, status) "
-            "VALUES (?, ?, ?, ?, 'running')",
-            (run_id, agent_type, category, container_id),
+            "(run_id, agent_type, category, container_id, instance_id, status) "
+            "VALUES (?, ?, ?, ?, ?, 'running')",
+            (run_id, agent_type, category, container_id, instance_id),
         )
         return self._row(cur.lastrowid)
 
@@ -78,7 +80,7 @@ class SubagentInvocationsRepository:
     def list_for_run(self, run_id: int) -> list[SubagentInvocationRow]:
         rows = self._conn.execute(
             "SELECT id, run_id, agent_type, category, container_id, "
-            "started_at, finished_at, status, output_json "
+            "started_at, finished_at, status, output_json, instance_id "
             "FROM subagent_invocations WHERE run_id = ? ORDER BY id ASC",
             (run_id,),
         ).fetchall()
@@ -87,7 +89,7 @@ class SubagentInvocationsRepository:
     def _row(self, pk: int) -> SubagentInvocationRow:
         row = self._conn.execute(
             "SELECT id, run_id, agent_type, category, container_id, "
-            "started_at, finished_at, status, output_json "
+            "started_at, finished_at, status, output_json, instance_id "
             "FROM subagent_invocations WHERE id = ?",
             (pk,),
         ).fetchone()
@@ -95,6 +97,11 @@ class SubagentInvocationsRepository:
 
     @staticmethod
     def _build(row: sqlite3.Row) -> SubagentInvocationRow:
+        # Migration 007 added `instance_id`; tolerate older rows where it's NULL.
+        try:
+            instance_id = row["instance_id"]
+        except (IndexError, KeyError):
+            instance_id = None
         return SubagentInvocationRow(
             id=row["id"], run_id=row["run_id"],
             agent_type=row["agent_type"], category=row["category"],
@@ -102,4 +109,5 @@ class SubagentInvocationsRepository:
             started_at=row["started_at"], finished_at=row["finished_at"],
             status=row["status"],
             output=json.loads(row["output_json"]) if row["output_json"] else None,
+            instance_id=instance_id,
         )

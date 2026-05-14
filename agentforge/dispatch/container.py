@@ -75,6 +75,10 @@ class ContainerTask:
     timeout_seconds: float | None = None
     # Override container image tag (else settings.container_image_tag_strategy).
     image_tag: str | None = None
+    # Q-031: per-spawn identifier (`<agent>-<category>-<seq>`). Threaded into
+    # the subagent_invocations row so the activity-panel can correlate SSE
+    # events with DB rows. Optional for callers that haven't migrated yet.
+    instance_id: str | None = None
 
     def env_payload(self) -> dict[str, str]:
         """Build the dict passed as env vars to the container/subprocess."""
@@ -166,6 +170,7 @@ def dispatch_container_subprocess(task: ContainerTask) -> ContainerResult:
                 agent_type="recon" if task.mode == "recon" else "attacker",
                 category=task.category,
                 container_id=None,  # filled in by docker backend below
+                instance_id=task.instance_id,
             )
             invocation_id = row.id
         except Exception:

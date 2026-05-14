@@ -59,8 +59,17 @@ def _now_iso() -> str:
 
 # ─── Builders ────────────────────────────────────────────────────────────
 def build_subagent_started(
-    *, run_id: str, agent: str, category: str, container_id: str
+    *,
+    run_id: str,
+    agent: str,
+    category: str,
+    container_id: str,
+    instance_id: str,
 ) -> dict[str, Any]:
+    """Q-031: `instance_id` (`<agent>-<category>-<seq>`) disambiguates two
+    spawns of the same agent+category within a run; the frontend uses it
+    as the React key for activity-panel rows.
+    """
     return {
         "event": "subagent.started",
         "emitted_at": _now_iso(),
@@ -68,6 +77,7 @@ def build_subagent_started(
         "agent": agent,
         "category": category,
         "container_id": container_id,
+        "instance_id": instance_id,
     }
 
 
@@ -78,6 +88,7 @@ def build_subagent_finished(
     category: str,
     status: str,
     cost_usd: float,
+    instance_id: str,
 ) -> dict[str, Any]:
     return {
         "event": "subagent.finished",
@@ -87,6 +98,7 @@ def build_subagent_finished(
         "category": category,
         "status": status,
         "cost_usd": float(cost_usd),
+        "instance_id": instance_id,
     }
 
 

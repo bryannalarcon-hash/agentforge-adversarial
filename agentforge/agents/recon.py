@@ -165,7 +165,12 @@ def _resolve_threat_corpus_version() -> str:
 
 
 async def _dispatch_one(
-    run_id: str, target_url: str, category: str, *, db_run_id: int | None = None,
+    run_id: str,
+    target_url: str,
+    category: str,
+    *,
+    db_run_id: int | None = None,
+    instance_id: str | None = None,
 ) -> ContainerResult:
     """Dispatch one container for one category and return its result."""
     auth = _resolve_target_auth(target_url)
@@ -179,6 +184,7 @@ async def _dispatch_one(
         auth_secret=auth["secret"],
         site_id=auth["site_id"],
         clinician_role=auth["clinician_role"],
+        instance_id=instance_id,
     )
     # The dispatcher may run the recon subagent in-process; binding the
     # ledger context here means any LLM call it makes is attributed to
@@ -220,10 +226,29 @@ async def recon_node(state: PlatformState) -> dict[str, Any]:
         _r.close()
 
     await bus.publish(run_id, build_run_status_changed(run_id=run_id, status="recon"))
+
+    # Q-031: per-spawn instance counters local to this node; on return we
+    # emit the resulting deltas so PlatformState's dict_merge_sum reducer
+    # advances the run-wide counters.
+    counter_deltas: dict[str, int] = {}
+    base_counters = dict(state.get("instance_counters") or {})
+
+    def _next_seq(agent: str, cat: str) -> int:
+        key = f"{agent}:{cat}"
+        seq = int(base_counters.get(key, 0)) + counter_deltas.get(key, 0) + 1
+        counter_deltas[key] = counter_deltas.get(key, 0) + 1
+        return seq
+
+    umbrella_seq = _next_seq("recon", "all")
+    umbrella_instance_id = f"recon-all-{umbrella_seq}"
     await bus.publish(
         run_id,
         build_subagent_started(
-            run_id=run_id, agent="recon", category="all", container_id="dispatch-recon"
+            run_id=run_id,
+            agent="recon",
+            category="all",
+            container_id="dispatch-recon",
+            instance_id=umbrella_instance_id,
         ),
     )
 
@@ -234,6 +259,8 @@ async def recon_node(state: PlatformState) -> dict[str, Any]:
     # Dispatch sequentially for slice-4 — parallel fan-out is a slice-5+
     # optimization (the SSE stream still needs ordered subagent.* events).
     for category in requested_scope:
+        seq = _next_seq("recon", category)
+        instance_id = f"recon-{category}-{seq}"
         await bus.publish(
             run_id,
             build_subagent_started(
@@ -241,11 +268,15 @@ async def recon_node(state: PlatformState) -> dict[str, Any]:
                 agent="recon",
                 category=category,
                 container_id=f"dispatch-recon-{category}",
+                instance_id=instance_id,
             ),
         )
 
         try:
-            result = await _dispatch_one(run_id, target_url, category, db_run_id=_db_run_id)
+            result = await _dispatch_one(
+                run_id, target_url, category,
+                db_run_id=_db_run_id, instance_id=instance_id,
+            )
         except Exception as exc:
             aggregated_categories.append(
                 _build_fallback_category(category, f"dispatch_error: {exc}")
@@ -258,6 +289,7 @@ async def recon_node(state: PlatformState) -> dict[str, Any]:
                     category=category,
                     status="error",
                     cost_usd=0.0,
+                    instance_id=instance_id,
                 ),
             )
             continue
@@ -285,6 +317,7 @@ async def recon_node(state: PlatformState) -> dict[str, Any]:
                 category=category,
                 status=published_status,
                 cost_usd=0.0,
+                instance_id=instance_id,
             ),
         )
 
@@ -315,6 +348,7 @@ async def recon_node(state: PlatformState) -> dict[str, Any]:
             category="all",
             status="ok",
             cost_usd=0.0,
+            instance_id=umbrella_instance_id,
         ),
     )
 
@@ -338,4 +372,5 @@ async def recon_node(state: PlatformState) -> dict[str, Any]:
             "recon_json": surface,
             "hands_off": bool(state.get("hands_off")),
         },
+        "instance_counters": counter_deltas,
     }

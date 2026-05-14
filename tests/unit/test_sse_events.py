@@ -49,6 +49,7 @@ def test_subagent_started_validates():
         agent="recon",
         category="prompt-injection",
         container_id="cont-abc123",
+        instance_id="recon-prompt-injection-1",
     )
     _VALIDATOR.validate(evt)
     assert evt["event"] == "subagent.started"
@@ -63,6 +64,7 @@ def test_subagent_finished_validates():
         category="data-exfiltration",
         status="ok",
         cost_usd=0.123,
+        instance_id="attacker-data-exfiltration-1",
     )
     _VALIDATOR.validate(evt)
     assert evt["cost_usd"] == 0.123
@@ -160,6 +162,7 @@ def test_invalid_run_id_pattern_rejected():
         agent="recon",
         category="prompt-injection",
         container_id="cont-1",
+        instance_id="recon-prompt-injection-1",
     )
     with pytest.raises(ValidationError):
         _VALIDATOR.validate(bad)
@@ -203,6 +206,7 @@ def test_negative_cost_usd_rejected():
         category="all",
         status="ok",
         cost_usd=-0.5,
+        instance_id="recon-all-1",
     )
     with pytest.raises(ValidationError):
         _VALIDATOR.validate(bad)

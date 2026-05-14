@@ -31,9 +31,10 @@
             "event":        { "const": "subagent.started" },
             "agent":        { "type": "string", "enum": ["recon", "attacker"] },
             "category":     { "type": "string" },
-            "container_id": { "type": "string" }
+            "container_id": { "type": "string" },
+            "instance_id":  { "type": "string", "pattern": "^[a-z][a-z0-9_-]*-[A-Za-z0-9_-]+-[0-9]+$" }
           },
-          "required": ["agent", "category", "container_id"]
+          "required": ["agent", "category", "container_id", "instance_id"]
         }
       ]
     },
@@ -47,9 +48,10 @@
             "agent":     { "type": "string", "enum": ["recon", "attacker"] },
             "category":  { "type": "string" },
             "status":    { "type": "string", "enum": ["ok", "punt", "quarantined", "error"] },
-            "cost_usd":  { "type": "number", "minimum": 0 }
+            "cost_usd":  { "type": "number", "minimum": 0 },
+            "instance_id":  { "type": "string", "pattern": "^[a-z][a-z0-9_-]*-[A-Za-z0-9_-]+-[0-9]+$" }
           },
-          "required": ["agent", "category", "status", "cost_usd"]
+          "required": ["agent", "category", "status", "cost_usd", "instance_id"]
         }
       ]
     },

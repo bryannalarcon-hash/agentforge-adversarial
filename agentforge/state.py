@@ -91,6 +91,11 @@ class PlatformState(TypedDict, total=False):
     recon_doc_path: str | None
     interrupt_payload: dict | None
 
+    # Q-031: per-run instance counter keyed by "<agent>:<category>".
+    # Each dispatch returns a +1 delta; the reducer sums concurrent
+    # deltas so parallel attackers (Q-030) merge without collision.
+    instance_counters: Annotated[dict[str, int], dict_merge_sum]
+
 
 def initial_state(
     *,
@@ -117,6 +122,7 @@ def initial_state(
         approved_scope=[],
         recon_doc_path=None,
         interrupt_payload=None,
+        instance_counters={},
     )
 
 

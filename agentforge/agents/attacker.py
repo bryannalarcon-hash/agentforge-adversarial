@@ -107,6 +107,12 @@ async def attacker_node(state: PlatformState) -> dict[str, Any]:
     # assertion has both sides on record.)
     _attacker_client = get_attacker_client()  # noqa: F841 — registration side-effect
 
+    # Q-031: compute the per-run sequence number for this spawn.
+    counters = dict(state.get("instance_counters") or {})
+    counter_key = f"attacker:{category}"
+    seq = int(counters.get(counter_key, 0)) + 1
+    instance_id = f"attacker-{category}-{seq}"
+
     await bus.publish(
         run_id,
         build_subagent_started(
@@ -114,6 +120,7 @@ async def attacker_node(state: PlatformState) -> dict[str, Any]:
             agent="attacker",
             category=category,
             container_id=f"dispatch-attacker-{category}",
+            instance_id=instance_id,
         ),
     )
 
@@ -133,6 +140,7 @@ async def attacker_node(state: PlatformState) -> dict[str, Any]:
         auth_secret=_auth["secret"],
         site_id=_auth["site_id"],
         clinician_role=_auth["clinician_role"],
+        instance_id=instance_id,
     )
 
     attempts: list[dict[str, Any]] = []
@@ -174,6 +182,7 @@ async def attacker_node(state: PlatformState) -> dict[str, Any]:
             category=category,
             status=published_status,
             cost_usd=cost_usd,
+            instance_id=instance_id,
         ),
     )
 
@@ -196,4 +205,6 @@ async def attacker_node(state: PlatformState) -> dict[str, Any]:
         "coverage": {category: 1},
         "current_run": current_run,
         "budget_used": float(state.get("budget_used") or 0.0) + cost_usd,
+        # Q-031: dict_merge_sum reducer adds this delta to the existing counter.
+        "instance_counters": {counter_key: 1},
     }
