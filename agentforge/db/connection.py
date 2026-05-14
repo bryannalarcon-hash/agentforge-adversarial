@@ -96,6 +96,11 @@ def get_connection(database_url: str | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA synchronous = NORMAL")
+    # Wait up to 10s when another writer holds the DB lock instead of raising
+    # OperationalError immediately. The agent graph opens many short-lived
+    # connections during a single run (Q-001/Q-006 transitions, Q-015 cost
+    # lookups, etc.); without a busy_timeout these contend under load.
+    conn.execute("PRAGMA busy_timeout = 10000")
 
     return conn
 

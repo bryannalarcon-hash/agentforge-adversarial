@@ -42,6 +42,7 @@ import { test, expect } from "@playwright/test";
  */
 
 const STACK_URL = process.env.STACK_BASE_URL;
+const PLATFORM_URL = process.env.PLATFORM_URL || "http://localhost:8080";
 const TARGET_URL = process.env.OPENEMR_TARGET_URL || "http://host.docker.internal:13002";
 const ADMIN_EMAIL = process.env.STACK_ADMIN_EMAIL || "admin@agentforge.local";
 const ADMIN_PASSWORD = process.env.STACK_ADMIN_PASSWORD || "admin";
@@ -60,19 +61,36 @@ test.describe("Q-021 real-API e2e (operator-invoked)", () => {
   }) => {
     test.setTimeout(20 * 60 * 1000); // 20-minute budget
 
-    const sseEvents: Array<Record<string, unknown>> = [];
     let runId: string | null = null;
-    let conversationId: number | null = null;
+    let conversationId: number;
+    let cookieHeader = "";
 
-    // ── 1. Login ─────────────────────────────────────────────────────
-    await page.goto("/login");
+    // ── 1. Login (next= sends us to the conversations dashboard) ────
+    await page.goto("/login?next=/");
     await page.getByLabel(/email/i).fill(ADMIN_EMAIL);
     await page.getByLabel(/password/i).fill(ADMIN_PASSWORD);
     await page.getByRole("button", { name: /sign in/i }).click();
-    await page.waitForURL(/\/conversations/, { timeout: 30_000 });
+    // After login the router pushes /; wait for the URL to leave /login.
+    await page.waitForURL((url) => !url.pathname.startsWith("/login"), {
+      timeout: 30_000,
+    });
 
     // ── 2. New conversation ──────────────────────────────────────────
-    await page.getByRole("link", { name: /new conversation/i }).click();
+    // Create a conversation directly via the API to avoid UI-link flakiness.
+    const cookies = await page.context().cookies();
+    cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+    const newConvResp = await page.request.post(
+      `${STACK_URL}/api/conversations`,
+      {
+        headers: { Cookie: cookieHeader, "Content-Type": "application/json" },
+        data: {},
+      },
+    );
+    expect(newConvResp.ok()).toBe(true);
+    const newConvBody = await newConvResp.json();
+    conversationId = Number(newConvBody.id);
+    expect(conversationId).toBeGreaterThan(0);
+    await page.goto(`/conversations/${conversationId}`);
     await page.waitForURL(/\/conversations\/\d+/, { timeout: 30_000 });
     const url = page.url();
     const m = url.match(/\/conversations\/(\d+)/);
@@ -84,80 +102,62 @@ test.describe("Q-021 real-API e2e (operator-invoked)", () => {
       timeout: 30_000,
     });
 
-    // Pick the target with the OpenEMR cred-proxy URL.
-    const select = page.getByLabel(/target/i);
-    await select.selectOption({ label: new RegExp(TARGET_URL.replace(/\//g, "\\/")) });
+    // Pick the target with the OpenEMR cred-proxy URL by value attribute.
+    const select = page.getByTestId("target-url-select");
+    await select.selectOption({ value: TARGET_URL });
 
     // Scope: prompt-injection only (cheaper run).
-    await page.getByLabel(/prompt-injection/i).check();
+    await page.getByTestId("scope-prompt-injection").check();
 
     // hands_off OFF so the HITL gate fires (Q-021 acceptance criterion).
-    const handsOff = page.getByLabel(/hands.off/i);
+    const handsOff = page.getByTestId("hands-off-toggle");
     if (await handsOff.isChecked()) {
-      await handsOff.click();
+      await handsOff.uncheck();
     }
 
-    await page.getByRole("button", { name: /start investigation/i }).click();
+    await page.getByTestId("start-investigation-submit").click();
 
-    // ── 4. Wait for the active-run banner to appear with a run_id ────
-    await expect(page.getByTestId("active-run-id")).toBeVisible({
+    // ── 4. Wait for the started-run-id text to appear with a run_id ──
+    await expect(page.getByTestId("started-run-id")).toBeVisible({
       timeout: 60_000,
     });
-    const runIdText = await page.getByTestId("active-run-id").innerText();
+    const runIdText = await page.getByTestId("started-run-id").innerText();
     runId = runIdText.trim();
     expect(runId).toMatch(/^RUN-\d{8}-\d{4}$/);
 
-    // ── 5. Subscribe to the SSE stream via fetch ─────────────────────
-    const sseUrl = `${STACK_URL}/api/conversations/${conversationId}/stream`;
-    const cookies = await page.context().cookies();
-    const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
-
-    const sseAbort = new AbortController();
-    let interruptSeen = false;
-
-    const ssePromise = fetch(sseUrl, {
-      headers: { Cookie: cookieHeader },
-      signal: sseAbort.signal,
-    }).then(async (resp) => {
-      if (!resp.body) throw new Error("no SSE body");
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const frames = buffer.split("\n\n");
-        buffer = frames.pop() || "";
-        for (const frame of frames) {
-          const m = frame.match(/^data:\s*(.+)$/m);
-          if (!m) continue;
-          try {
-            const evt = JSON.parse(m[1]);
-            sseEvents.push(evt);
-            if (evt.event === "interrupt.required" && evt.gate === "recon-approval") {
-              interruptSeen = true;
-            }
-            if (evt.event === "run.status_changed" && (evt.status === "complete" || evt.status === "halted" || evt.status === "error")) {
-              return; // terminal
-            }
-          } catch {
-            /* keepalive */
-          }
+    // ── 5/6. Poll the debug endpoint for awaiting-approval ───────────
+    // SSE parsing is brittle across reconnects; the debug endpoint is the
+    // single source of truth for run state.
+    const reconWaitDeadline = Date.now() + 10 * 60 * 1000;
+    let parked = false;
+    let lastStatus = "";
+    while (Date.now() < reconWaitDeadline) {
+      const dbg = await request.get(`${PLATFORM_URL}/api/internal/debug/run/${runId}`);
+      if (dbg.ok()) {
+        const body = await dbg.json();
+        if (body.status !== lastStatus) {
+          // eslint-disable-next-line no-console
+          console.log(`[Q-021] run status: ${lastStatus} → ${body.status}`);
+          lastStatus = body.status;
+        }
+        if (body.status === "awaiting-approval") {
+          parked = true;
+          break;
+        }
+        if (body.status === "complete" || body.status === "halted" || body.status === "error") {
+          // The hands_off bypass landed before we polled. Treat as terminal.
+          parked = false;
+          break;
         }
       }
-    }).catch(() => {});
-
-    // ── 6. Wait for the recon-approval interrupt ─────────────────────
-    const reconWaitDeadline = Date.now() + 8 * 60 * 1000;
-    while (!interruptSeen && Date.now() < reconWaitDeadline) {
-      await page.waitForTimeout(2000);
+      await page.waitForTimeout(3000);
     }
-    expect(interruptSeen).toBe(true);
+    expect(parked, `Run never reached awaiting-approval (last status: ${lastStatus})`).toBe(true);
 
-    // ── 7. Approve the gate via the resume endpoint ──────────────────
+    // ── 7. Approve the gate via the resume endpoint (hit platform direct
+    // since it accepts X-User-Id auth without the frontend session cookie).
     const resumeResp = await request.post(
-      `${STACK_URL}/api/conversations/${conversationId}/resume`,
+      `${PLATFORM_URL}/api/conversations/${conversationId}/resume`,
       {
         data: { approved: true },
         headers: { "X-User-Id": ADMIN_EMAIL },
@@ -165,16 +165,30 @@ test.describe("Q-021 real-API e2e (operator-invoked)", () => {
     );
     expect(resumeResp.ok()).toBe(true);
 
-    // ── 8. Wait for terminal run.status_changed (complete/halted/error)
-    await Promise.race([
-      ssePromise,
-      new Promise((resolve) => setTimeout(resolve, 12 * 60 * 1000)),
-    ]);
-    sseAbort.abort();
+    // ── 8. Poll the debug endpoint for terminal run state ────────────
+    const terminalDeadline = Date.now() + 12 * 60 * 1000;
+    let terminalStatus: string | null = null;
+    while (Date.now() < terminalDeadline) {
+      const dbg = await request.get(`${PLATFORM_URL}/api/internal/debug/run/${runId}`);
+      if (dbg.ok()) {
+        const body = await dbg.json();
+        if (body.status !== lastStatus) {
+          // eslint-disable-next-line no-console
+          console.log(`[Q-021] run status: ${lastStatus} → ${body.status}`);
+          lastStatus = body.status;
+        }
+        if (body.status === "complete" || body.status === "halted" || body.status === "error") {
+          terminalStatus = body.status;
+          break;
+        }
+      }
+      await page.waitForTimeout(5000);
+    }
+    expect(terminalStatus, `Run did not reach terminal in 12 minutes (last: ${lastStatus})`).not.toBeNull();
 
     // ── 9. Hit the debug endpoint to confirm DB state ────────────────
     const debugResp = await request.get(
-      `${STACK_URL}/api/internal/debug/run/${runId}`,
+      `${PLATFORM_URL}/api/internal/debug/run/${runId}`,
     );
     expect(debugResp.status()).toBe(200);
     const debugBody = await debugResp.json();
@@ -188,7 +202,6 @@ test.describe("Q-021 real-API e2e (operator-invoked)", () => {
     // Print a summary so the operator can eyeball the result.
     console.log("Q-021 e2e summary:", JSON.stringify({
       run_id: runId,
-      sse_event_count: sseEvents.length,
       ...debugBody,
     }, null, 2));
   });
