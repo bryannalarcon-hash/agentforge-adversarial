@@ -88,7 +88,7 @@ export default async function ConversationPage({ params }: PageProps) {
         <nav className="flex gap-3 text-sm">
           {lastRun.run?.report_id ? (
             <Link
-              href={`/db?table=run_reports&filter=${encodeURIComponent(lastRun.run.report_id)}`}
+              href={`/run-reports/${encodeURIComponent(lastRun.run.report_id)}`}
               className="text-blue-700 hover:underline"
             >
               Run report: {lastRun.run.report_id} →

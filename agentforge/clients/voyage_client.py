@@ -26,6 +26,8 @@ def build_voyage_client() -> Any:
 
     if settings.record_mock_responses:
         from agentforge.clients._recorder import RecordingVoyage  # noqa: PLC0415
+        real = RecordingVoyage(real)
 
-        return RecordingVoyage(real)
-    return real
+    # Wrap in ledger recorder — see anthropic_client.py for rationale.
+    from agentforge.clients._ledger_wrapper import LedgerRecordingVoyage  # noqa: PLC0415
+    return LedgerRecordingVoyage(real)

@@ -542,6 +542,42 @@ def build_app() -> FastAPI:
             },
         })
 
+    @app.get("/api/run-reports/{report_id}")
+    async def get_run_report(
+        report_id: str,
+        user_id: str = Depends(require_user_id),
+    ) -> JSONResponse:
+        """Return a single run-report row + the rendered markdown text."""
+        from agentforge.db.run_reports import RunReportsRepository
+        repo = RunReportsRepository()
+        try:
+            row = repo.get(report_id)
+        finally:
+            repo.close()
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"unknown_report_id={report_id}")
+
+        def _read(p: str) -> str:
+            try:
+                # md_path is stored as a path string; may be absolute or
+                # relative to runtime_data_dir.
+                pp = Path(p)
+                if not pp.is_absolute():
+                    pp = Path(settings.runtime_data_dir or "data") / p
+                return pp.read_text(encoding="utf-8")
+            except Exception:
+                return ""
+
+        return JSONResponse({
+            "report_id": row.report_id,
+            "run_id": row.run_id,
+            "md_path": row.md_path,
+            "json_path": row.json_path,
+            "total_cost_usd": float(row.total_cost_usd or 0.0),
+            "markdown": _read(row.md_path),
+            "sidecar_json": _read(row.json_path),
+        })
+
     @app.get("/api/runs/{run_id}/activity")
     async def get_run_activity(
         run_id: str,
@@ -1709,6 +1745,41 @@ def build_app() -> FastAPI:
                 pass
         finally:
             runs_repo.close()
+
+        # ── 4.5 Log the kickoff to the conversation thread so the operator
+        # sees what was started even when the form bypassed the chat input.
+        # Two messages: a `user` request (the operator-equivalent ask) +
+        # an `assistant` ack (the supervisor-equivalent response). This
+        # gives a chronological record in the chat pane next to the live
+        # events on the right.
+        try:
+            msgs_repo = MessagesRepository()
+            try:
+                scope_str = ", ".join(payload.scope)
+                msgs_repo.append(
+                    conversation_id=int(conversation_id),
+                    role="user",
+                    content=(
+                        f"Investigate {payload.target_url} "
+                        f"(scope: {scope_str}, hands_off={bool(payload.hands_off)})"
+                    ),
+                )
+                msgs_repo.append(
+                    conversation_id=int(conversation_id),
+                    role="assistant",
+                    content=(
+                        f"Acknowledged. Starting investigation **{run_id}** "
+                        f"against `{payload.target_url}` for {len(payload.scope)} "
+                        f"category{'ies' if len(payload.scope) != 1 else 'y'}: "
+                        f"{scope_str}. Recon dispatching now — watch the "
+                        f"live-events pane for progress."
+                    ),
+                )
+            finally:
+                msgs_repo.close()
+        except Exception:
+            # Chat-thread logging is best-effort; never fail the kickoff.
+            pass
 
         # ── 5. Build initial PlatformState
         state = initial_state(

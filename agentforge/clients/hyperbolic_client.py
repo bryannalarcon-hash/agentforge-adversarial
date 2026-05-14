@@ -34,6 +34,8 @@ def build_hyperbolic_client() -> Any:
 
     if settings.record_mock_responses:
         from agentforge.clients._recorder import RecordingOpenAI  # noqa: PLC0415
+        real = RecordingOpenAI(real)
 
-        return RecordingOpenAI(real)
-    return real
+    # Wrap in ledger recorder — see anthropic_client.py for rationale.
+    from agentforge.clients._ledger_wrapper import LedgerRecordingHyperbolic  # noqa: PLC0415
+    return LedgerRecordingHyperbolic(real)

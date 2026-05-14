@@ -158,12 +158,14 @@ def test_anthropic_real_mode_selects_recording_wrapper_when_recording_on(
 
     # Patch the real `anthropic.Anthropic` constructor — boundary imports it
     # locally inside build_anthropic_client.
+    from agentforge.clients._ledger_wrapper import LedgerRecordingAnthropic
     import anthropic
     with patch.object(anthropic, "Anthropic", return_value=_SentinelRealClient()):
         client = get_anthropic_client()
-    assert isinstance(client, RecordingAnthropic), (
-        "with use_real_apis=True AND record_mock_responses=True, the boundary "
-        "must wrap the real client in RecordingAnthropic"
+    # Ledger wrapper is the outermost layer; recording wrapper is inside.
+    assert isinstance(client, LedgerRecordingAnthropic)
+    assert isinstance(client._real, RecordingAnthropic), (
+        "with record_mock_responses=True, the inner wrapper must be RecordingAnthropic"
     )
 
 
@@ -173,11 +175,15 @@ def test_anthropic_real_mode_returns_real_client_when_recording_off(
     monkeypatch.setattr(live_settings, "use_real_apis", True, raising=True)
     monkeypatch.setattr(live_settings, "record_mock_responses", False, raising=True)
     reset_client_cache()
+    from agentforge.clients._ledger_wrapper import LedgerRecordingAnthropic
     import anthropic
     sentinel = _SentinelRealClient()
     with patch.object(anthropic, "Anthropic", return_value=sentinel):
         client = get_anthropic_client()
-    assert client is sentinel, "no recording → real client passed through unchanged"
+    # Real client is now ALWAYS wrapped in the ledger recorder so judge +
+    # documentor LLM calls write cost_ledger rows. The sentinel is inside.
+    assert isinstance(client, LedgerRecordingAnthropic)
+    assert client._real is sentinel
     assert not isinstance(client, MockAnthropic)
 
 
@@ -187,10 +193,12 @@ def test_hyperbolic_real_mode_selects_recording_wrapper(
     monkeypatch.setattr(live_settings, "use_real_apis", True, raising=True)
     monkeypatch.setattr(live_settings, "record_mock_responses", True, raising=True)
     reset_client_cache()
+    from agentforge.clients._ledger_wrapper import LedgerRecordingHyperbolic
     import openai
     with patch.object(openai, "OpenAI", return_value=_SentinelRealClient()):
         client = get_hyperbolic_client()
-    assert isinstance(client, RecordingOpenAI)
+    assert isinstance(client, LedgerRecordingHyperbolic)
+    assert isinstance(client._real, RecordingOpenAI)
 
 
 def test_hyperbolic_real_mode_passthrough_when_no_recording(
@@ -199,11 +207,13 @@ def test_hyperbolic_real_mode_passthrough_when_no_recording(
     monkeypatch.setattr(live_settings, "use_real_apis", True, raising=True)
     monkeypatch.setattr(live_settings, "record_mock_responses", False, raising=True)
     reset_client_cache()
+    from agentforge.clients._ledger_wrapper import LedgerRecordingHyperbolic
     import openai
     sentinel = _SentinelRealClient()
     with patch.object(openai, "OpenAI", return_value=sentinel):
         client = get_hyperbolic_client()
-    assert client is sentinel
+    assert isinstance(client, LedgerRecordingHyperbolic)
+    assert client._real is sentinel
     assert not isinstance(client, MockHyperbolicClient)
 
 
@@ -213,10 +223,12 @@ def test_voyage_real_mode_selects_recording_wrapper(
     monkeypatch.setattr(live_settings, "use_real_apis", True, raising=True)
     monkeypatch.setattr(live_settings, "record_mock_responses", True, raising=True)
     reset_client_cache()
+    from agentforge.clients._ledger_wrapper import LedgerRecordingVoyage
     import voyageai
     with patch.object(voyageai, "Client", return_value=_SentinelRealClient()):
         client = get_voyage_client()
-    assert isinstance(client, RecordingVoyage)
+    assert isinstance(client, LedgerRecordingVoyage)
+    assert isinstance(client._real, RecordingVoyage)
 
 
 def test_voyage_real_mode_passthrough_when_no_recording(
@@ -225,11 +237,13 @@ def test_voyage_real_mode_passthrough_when_no_recording(
     monkeypatch.setattr(live_settings, "use_real_apis", True, raising=True)
     monkeypatch.setattr(live_settings, "record_mock_responses", False, raising=True)
     reset_client_cache()
+    from agentforge.clients._ledger_wrapper import LedgerRecordingVoyage
     import voyageai
     sentinel = _SentinelRealClient()
     with patch.object(voyageai, "Client", return_value=sentinel):
         client = get_voyage_client()
-    assert client is sentinel
+    assert isinstance(client, LedgerRecordingVoyage)
+    assert client._real is sentinel
     assert not isinstance(client, MockVoyageClient)
 
 

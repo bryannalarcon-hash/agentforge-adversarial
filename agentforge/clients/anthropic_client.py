@@ -37,6 +37,11 @@ def build_anthropic_client() -> Any:
 
     if settings.record_mock_responses:
         from agentforge.clients._recorder import RecordingAnthropic  # noqa: PLC0415
+        real = RecordingAnthropic(real)
 
-        return RecordingAnthropic(real)
-    return real
+    # Always wrap in the ledger recorder so judge/documentor/eval LLM calls
+    # show up in cost_ledger + the per-run activity timeline. Without this,
+    # the activity panel only shows recon (subagent dispatch) + attacker
+    # (subagent dispatch) and the operator can't see why findings = 0.
+    from agentforge.clients._ledger_wrapper import LedgerRecordingAnthropic  # noqa: PLC0415
+    return LedgerRecordingAnthropic(real)
