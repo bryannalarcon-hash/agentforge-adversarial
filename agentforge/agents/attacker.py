@@ -89,6 +89,17 @@ async def attacker_node(state: PlatformState) -> dict[str, Any]:
     category = state.get("next_target") or "prompt-injection"
     target_url = (state.get("current_run") or {}).get("target_url")
 
+    # Resolve the integer PK for cost-ledger attribution.
+    from agentforge.db.runs import RunsRepository as _RR
+    _r = _RR()
+    try:
+        _run_row = _r.get(run_id)
+        _db_run_id: int | None = _run_row.id if _run_row is not None else None
+    except Exception:
+        _db_run_id = None
+    finally:
+        _r.close()
+
     # Touch the boundary layer so the independence registry is populated
     # before the in-process container subprocess starts. (The container
     # itself does NOT consult this registry — independence is enforced
@@ -111,6 +122,7 @@ async def attacker_node(state: PlatformState) -> dict[str, Any]:
         category=category,
         mode="exploit",
         target_url=target_url,
+        db_run_id=_db_run_id,
     )
 
     attempts: list[dict[str, Any]] = []

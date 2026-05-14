@@ -93,13 +93,16 @@ def _sum_bands(entries: list[dict[str, Any]]) -> dict[str, float]:
     return total
 
 
-async def _dispatch_one(run_id: str, target_url: str, category: str) -> ContainerResult:
+async def _dispatch_one(
+    run_id: str, target_url: str, category: str, *, db_run_id: int | None = None,
+) -> ContainerResult:
     """Dispatch one container for one category and return its result."""
     task = ContainerTask(
         run_id=run_id,
         category=category,
         mode="recon",
         target_url=target_url,
+        db_run_id=db_run_id,
     )
     # The dispatcher may run the recon subagent in-process; binding the
     # ledger context here means any LLM call it makes is attributed to
@@ -128,6 +131,18 @@ async def recon_node(state: PlatformState) -> dict[str, Any]:
         or "https://mock-target.local"
     )
 
+    # Resolve the integer PK once so each per-category dispatch can attribute
+    # its cost_ledger row to the correct runs row.
+    from agentforge.db.runs import RunsRepository as _RR
+    _r = _RR()
+    try:
+        _run_row = _r.get(run_id)
+        _db_run_id: int | None = _run_row.id if _run_row is not None else None
+    except Exception:
+        _db_run_id = None
+    finally:
+        _r.close()
+
     await bus.publish(run_id, build_run_status_changed(run_id=run_id, status="recon"))
     await bus.publish(
         run_id,
@@ -154,7 +169,7 @@ async def recon_node(state: PlatformState) -> dict[str, Any]:
         )
 
         try:
-            result = await _dispatch_one(run_id, target_url, category)
+            result = await _dispatch_one(run_id, target_url, category, db_run_id=_db_run_id)
         except Exception as exc:
             aggregated_categories.append(
                 _build_fallback_category(category, f"dispatch_error: {exc}")
@@ -165,7 +180,7 @@ async def recon_node(state: PlatformState) -> dict[str, Any]:
                     run_id=run_id,
                     agent="recon",
                     category=category,
-                    status="failed",
+                    status="error",
                     cost_usd=0.0,
                 ),
             )
@@ -184,7 +199,7 @@ async def recon_node(state: PlatformState) -> dict[str, Any]:
                     f"exit={result.exit_code} status={result.status}",
                 )
             )
-            published_status = "failed" if result.status != "quarantined" else "quarantined"
+            published_status = "quarantined" if result.status == "quarantined" else "error"
 
         await bus.publish(
             run_id,

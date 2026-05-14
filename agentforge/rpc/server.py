@@ -1117,8 +1117,9 @@ def build_app() -> FastAPI:
                 except Exception:
                     pass
 
+        import contextvars as _cv
         try:
-            asyncio.create_task(_resume_graph())
+            asyncio.create_task(_resume_graph(), context=_cv.copy_context())
         except Exception as exc:  # pragma: no cover — surfaced via SSE
             import logging
             logging.getLogger(__name__).exception(
@@ -1265,8 +1266,11 @@ def build_app() -> FastAPI:
                     pass
 
         # Wrap the spawn itself so we can publish error if scheduling fails.
+        # Pass context=copy_context() so the task inherits any ContextVar
+        # bindings (e.g. bind_ledger_context run_id) active in this handler.
+        import contextvars as _cv
         try:
-            asyncio.create_task(_run_graph())
+            asyncio.create_task(_run_graph(), context=_cv.copy_context())
         except Exception as exc:  # pragma: no cover — covered by EvalSubAgent
             try:
                 await bus.publish(

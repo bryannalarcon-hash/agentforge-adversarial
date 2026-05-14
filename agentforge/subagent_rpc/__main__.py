@@ -163,6 +163,7 @@ def main() -> int:
                 tokens_in=0,
                 tokens_out=0,
                 operation="recon.scaffold",
+                run_id_int=task.db_run_id,
             )
         elif task.mode == "exploit":
             # attacker_loop reports its own per-LLM-call cost events; we
