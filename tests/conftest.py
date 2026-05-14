@@ -39,6 +39,17 @@ os.environ.setdefault("TARGET_URL", "http://mock-target:8300")
 
 
 @pytest.fixture(autouse=True)
+def _force_in_process_dispatch(monkeypatch: pytest.MonkeyPatch):
+    """Q-035: prod default is docker, but the test suite must never spawn
+    real sibling containers (no determinism, no isolation). Force
+    CONTAINER_DISPATCH_MODE=in-process for every test; subsystem tests that
+    explicitly want docker mode opt in by overriding the env or passing
+    `dispatch_mode='docker'` on the ContainerTask."""
+    monkeypatch.setenv("CONTAINER_DISPATCH_MODE", "in-process")
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _restore_config_module_after_test(monkeypatch: pytest.MonkeyPatch):
     """Tests that reload `agentforge.config` mutate module-level globals
     (`_CONFIG_YAML_PATH`, `settings`). To prevent leaks between tests, force

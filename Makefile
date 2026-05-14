@@ -23,7 +23,7 @@ HEALTH_URL     ?= http://localhost:8080/health
 # ─── Phony targets ────────────────────────────────────────────────────────
 .PHONY: help build-subagents build-subagent-base build-subagent-prompt-injection \
         check-docker print-image-tags up up-test down clean restart logs health \
-        ensure-subagent-net demo-e2e
+        ensure-subagent-net demo-e2e demo-e2e-local verify-docker-dispatch
 
 help:                                     ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | sort | \
@@ -128,6 +128,15 @@ demo-e2e:                                  ## Run Q-021 real-API e2e Playwright 
 		STACK_ADMIN_EMAIL=$${STACK_ADMIN_EMAIL:-admin@agentforge.local} \
 		STACK_ADMIN_PASSWORD=$${STACK_ADMIN_PASSWORD:-admin} \
 		npx playwright test tests/e2e/manual/full-e2e-real-apis.spec.ts --reporter=line
+
+verify-docker-dispatch:                     ## Q-035: prove docker dispatch spawns a real sibling container (cheap, no LLM)
+	@echo "[verify-docker-dispatch] Dispatching a sibling recon container against mock-target..."
+	@docker compose exec -e CONTAINER_DISPATCH_MODE=docker platform \
+	  python -c "import asyncio; from agentforge.dispatch.container import ContainerTask, dispatch_container; \
+	    res = asyncio.run(dispatch_container(ContainerTask(run_id='RUN-99999999-9999', category='prompt-injection', mode='recon', target_url='http://mock-target:8300', dispatch_mode='docker'))); \
+	    assert res.backend == 'docker', f'expected docker, got {res.backend!r}'; \
+	    assert res.container_id, f'no container_id; --cidfile failed; stderr={res.stderr[-200:]!r}'; \
+	    print(f'OK — sibling container ran, backend={res.backend}, container_id={res.container_id[:12]}, status={res.status}')"
 
 demo-e2e-local:                             ## Run Q-032 local-OpenEMR e2e Playwright spec (operator-invoked, ~$0.70-1.70)
 	@echo "[demo-e2e-local] Real-API e2e against the LOCAL OpenEMR Co-Pilot (proxy 13001)."

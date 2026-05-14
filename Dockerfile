@@ -28,6 +28,13 @@ RUN apt-get update \
         ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# Q-035: the platform shells out to `docker run` to spawn sibling subagent
+# containers when CONTAINER_DISPATCH_MODE=docker. The socket is mounted by
+# compose; the CLI binary has to live in the image. Debian's `docker.io`
+# package only ships the daemon on trixie, so copy the static client from
+# the upstream image instead.
+COPY --from=docker:27-cli /usr/local/bin/docker /usr/local/bin/docker
+
 WORKDIR /agentforge
 
 # ── Python deps ────────────────────────────────────────────────────────
