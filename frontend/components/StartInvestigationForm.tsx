@@ -107,16 +107,11 @@ export default function StartInvestigationForm({
         const body = (await res.json()) as TargetOption[];
         if (cancelled) return;
         setTargets(Array.isArray(body) ? body : []);
-        // Apply persisted state IF the URL is still in the active list.
+        // Q-026: persisted URL is honored verbatim — any URL is valid now.
         const persisted = loadPersisted(conversationId);
         if (persisted) {
-          const stillValid =
-            persisted.targetUrl &&
-            body.some((t) => t.target_url === persisted.targetUrl);
           setForm({
-            targetUrl: stillValid
-              ? persisted.targetUrl
-              : body[0]?.target_url ?? "",
+            targetUrl: persisted.targetUrl || body[0]?.target_url || "",
             scope: persisted.scope.length > 0 ? persisted.scope : ["prompt-injection"],
             handsOff: persisted.handsOff,
           });
@@ -258,31 +253,34 @@ export default function StartInvestigationForm({
 
       {targets === null ? (
         <p className="text-xs text-gray-500">Loading targets…</p>
-      ) : targets.length === 0 ? (
-        <p className="text-xs text-amber-700">
-          No active targets registered — run{" "}
-          <code className="font-mono">
-            agentforge target add &lt;url&gt; --image-tag &lt;tag&gt;
-          </code>
-          .
-          {targetsErr ? <span className="block">({targetsErr})</span> : null}
-        </p>
       ) : (
         <form onSubmit={submit} className="space-y-3">
           <label className="block">
             <span className="text-xs font-semibold">Target URL</span>
-            <select
-              data-testid="target-url-select"
+            <input
+              type="url"
+              name="target_url"
+              data-testid="target-url-input"
+              list="target-url-suggestions"
               value={form.targetUrl}
               onChange={(e) => setTargetUrl(e.target.value)}
-              className="mt-1 w-full rounded border bg-transparent px-2 py-1 text-sm"
-            >
+              placeholder="http://localhost:18300"
+              autoComplete="off"
+              required
+              className="mt-1 w-full rounded border bg-transparent px-2 py-1 text-sm font-mono"
+            />
+            <datalist id="target-url-suggestions">
               {targets.map((t) => (
                 <option key={t.target_url} value={t.target_url}>
-                  {t.image_tag} — {t.target_url}
+                  {t.image_tag}
                 </option>
               ))}
-            </select>
+            </datalist>
+            <span className="mt-1 block text-[11px] text-gray-500">
+              Suggestions come from registered targets — or type any URL.
+              Unknown URLs are registered ad-hoc (no auth).
+              {targetsErr ? <span className="block">({targetsErr})</span> : null}
+            </span>
           </label>
 
           <fieldset className="space-y-1">

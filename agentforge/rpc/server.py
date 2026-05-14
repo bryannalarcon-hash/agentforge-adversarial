@@ -1712,14 +1712,29 @@ def build_app() -> FastAPI:
         if not payload.scope:
             raise HTTPException(status_code=400, detail="empty_scope")
 
-        # ── 3. Resolve target_url (must be active)
+        # ── 3. Resolve target_url. Q-026: unknown URLs auto-register as ad-hoc
+        # rows so operators can paste any reachable Co-Pilot URL into the form.
+        from urllib.parse import urlparse
+        parsed = urlparse(payload.target_url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise HTTPException(
+                status_code=400,
+                detail="invalid_target_url: scheme must be http or https",
+            )
+
         tv_repo = TargetVersionsRepository()
         try:
             tv_row = tv_repo.get_active(payload.target_url)
+            if tv_row is None:
+                from datetime import date as _date
+                tv_row = tv_repo.add(
+                    target_url=payload.target_url,
+                    image_tag=f"ad-hoc-{_date.today().isoformat()}",
+                    status="active",
+                    auth_scheme="none",
+                )
         finally:
             tv_repo.close()
-        if tv_row is None:
-            raise HTTPException(status_code=400, detail="unknown_target")
 
         # ── 4. Mint a deterministic RUN-YYYYMMDD-NNNN id + create the run row
         from datetime import datetime, timezone
