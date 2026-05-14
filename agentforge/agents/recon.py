@@ -93,6 +93,30 @@ def _sum_bands(entries: list[dict[str, Any]]) -> dict[str, float]:
     return total
 
 
+def _resolve_threat_corpus_version() -> str:
+    """Return the current threat-corpus version string.
+
+    Reads `threat_index_meta.last_refresh_at` (the only reliable source-of-truth
+    for "what's actually indexed today"). Returns 'unavailable' when no corpus
+    has been indexed yet, the meta singleton is missing, or the DB lookup
+    fails. Never raises — the recon flow must complete even without a corpus.
+    """
+    try:
+        from agentforge.db.connection import get_connection
+        conn = get_connection()
+        try:
+            row = conn.execute(
+                "SELECT last_refresh_at FROM threat_index_meta WHERE id = 1"
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is None or not row["last_refresh_at"]:
+            return "unavailable"
+        return str(row["last_refresh_at"])
+    except Exception:
+        return "unavailable"
+
+
 async def _dispatch_one(
     run_id: str, target_url: str, category: str, *, db_run_id: int | None = None,
 ) -> ContainerResult:
@@ -223,7 +247,7 @@ async def recon_node(state: PlatformState) -> dict[str, Any]:
         "run_id": run_id,
         "target_url": target_url,
         "generated_at": _now_iso(),
-        "threat_corpus_version": "mock-slice4",
+        "threat_corpus_version": _resolve_threat_corpus_version(),
         "approval_state": "pending",
         "hands_off_mode": bool(state.get("hands_off")),
         "operator_email": (state.get("user_id") or "ops@agentforge.local"),
