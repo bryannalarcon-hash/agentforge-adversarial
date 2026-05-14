@@ -196,6 +196,13 @@ class Settings(BaseSettings):
         default=0.7,
         description="Verdicts with confidence < this OR verdict='unknown' get flagged for revision by /api/internal/judge-batch.",
     )
+    # Q-030: parallel RTA dispatch cap. asyncio.Semaphore bound when the
+    # orchestrator fans out one Attacker container per in-scope category.
+    # Default = the six attack categories; operator lowers to throttle.
+    max_parallel_attackers: int = Field(
+        default=6,
+        description="Max concurrent Attacker containers (asyncio.Semaphore bound for parallel dispatch).",
+    )
     target_url: str = Field(
         ...,  # required — no default per Q-008 Option B
         description=(

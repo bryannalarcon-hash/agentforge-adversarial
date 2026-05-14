@@ -23,6 +23,7 @@ The Attacker NEVER verdicts its own attempts. Judge is independent (§1.5).
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from agentforge.dispatch.container import (
@@ -208,3 +209,118 @@ async def attacker_node(state: PlatformState) -> dict[str, Any]:
         # Q-031: dict_merge_sum reducer adds this delta to the existing counter.
         "instance_counters": {counter_key: 1},
     }
+
+
+# ─── Q-030: parallel multi-category dispatcher ───────────────────────────
+async def dispatch_all_attackers_parallel(
+    *,
+    run_id: str,
+    scope: list[str],
+    target_url: str | None,
+    db_run_id: int | None,
+    instance_seqs: dict[str, int],
+    max_parallel: int,
+) -> list[dict[str, Any]]:
+    """Fan out one Attacker container per category in `scope`, concurrently.
+
+    Bounded by `max_parallel` (asyncio.Semaphore). Each call gets its own
+    `instance_id` of shape `attacker-<category>-<seq>` so the activity
+    panel can render them as distinct rows. Returns a list of
+    `{category, attempts, cost_usd, instance_id, mutation_tree}` dicts —
+    one entry per dispatched category, in scope order.
+
+    SSE `subagent.started` / `subagent.finished` events fire per-category
+    inside this helper so the frontend sees the parallel timeline.
+
+    Sequential `attacker_node` remains for the single-category path; this
+    helper is invoked by the orchestrator when `len(scope) > 1`.
+    """
+    bus = get_event_bus()
+
+    # Auth resolution mirrors attacker_node — keep the boundary client touch.
+    _attacker_client = get_attacker_client()  # noqa: F841
+
+    from agentforge.agents.recon import _resolve_target_auth
+    auth = _resolve_target_auth(target_url) if target_url else {
+        "scheme": "none", "secret": None, "site_id": None, "clinician_role": None,
+    }
+
+    sem = asyncio.Semaphore(max_parallel)
+
+    async def _one(category: str) -> dict[str, Any]:
+        seq = int(instance_seqs.get(category, 1))
+        instance_id = f"attacker-{category}-{seq}"
+        await bus.publish(
+            run_id,
+            build_subagent_started(
+                run_id=run_id,
+                agent="attacker",
+                category=category,
+                container_id=f"dispatch-attacker-{category}",
+                instance_id=instance_id,
+            ),
+        )
+        task = ContainerTask(
+            run_id=run_id,
+            category=category,
+            mode="exploit",
+            target_url=target_url,
+            db_run_id=db_run_id,
+            auth_scheme=auth["scheme"],
+            auth_secret=auth["secret"],
+            site_id=auth["site_id"],
+            clinician_role=auth["clinician_role"],
+            instance_id=instance_id,
+        )
+        attempts: list[dict[str, Any]] = []
+        cost_usd = 0.0
+        mutation_tree: dict[str, Any] = {"seed_id": "seed", "strategy": None, "children": []}
+        published_status = "ok"
+        async with sem:
+            try:
+                result = await dispatch_container(task)
+            except Exception as exc:
+                attempts = [_fallback_attempt(category, f"dispatch_error: {exc}")]
+                published_status = "error"
+            else:
+                if result.status == "complete" and result.output is not None:
+                    attempts = _safe_get_attempts(result)
+                    cost_usd = float(result.output.get("cost_usd") or 0.0)
+                    tree = result.output.get("mutation_tree")
+                    if isinstance(tree, dict):
+                        mutation_tree = tree
+                    if not attempts:
+                        attempts = [_fallback_attempt(category, "no attempts in output")]
+                        published_status = "error"
+                else:
+                    attempts = [
+                        _fallback_attempt(
+                            category,
+                            f"exit={result.exit_code} status={result.status}",
+                        )
+                    ]
+                    published_status = (
+                        "quarantined" if result.status == "quarantined" else "error"
+                    )
+        await bus.publish(
+            run_id,
+            build_subagent_finished(
+                run_id=run_id,
+                agent="attacker",
+                category=category,
+                status=published_status,
+                cost_usd=cost_usd,
+                instance_id=instance_id,
+            ),
+        )
+        return {
+            "category": category,
+            "attempts": attempts,
+            "cost_usd": cost_usd,
+            "mutation_tree": mutation_tree,
+            "instance_id": instance_id,
+        }
+
+    # Preserve scope order in the returned list.
+    coros = [_one(c) for c in scope]
+    return await asyncio.gather(*coros)

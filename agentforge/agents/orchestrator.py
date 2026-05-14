@@ -211,6 +211,71 @@ async def _orchestrator_pick(
                 )
                 state["approved_recon_estimate_mid_usd"] = new_ceiling
 
+    # Q-030: when scope has multiple categories and none has been attempted
+    # yet, fan out N Attacker containers concurrently and route straight to
+    # the judge node once they all return. The semaphore cap is
+    # `settings.max_parallel_attackers`. Single-category scope keeps the
+    # original sequential path (no change for legacy callers).
+    if len(scope) > 1 and not any(coverage.get(c, 0) for c in scope):
+        from agentforge.agents.attacker import dispatch_all_attackers_parallel
+        from agentforge.db.runs import RunsRepository as _RR
+        _rr = _RR()
+        try:
+            _row = _rr.get(run_id)
+            _db_run_id = _row.id if _row is not None else None
+        except Exception:
+            _db_run_id = None
+        finally:
+            _rr.close()
+        target_url = (state.get("current_run") or {}).get("target_url")
+        # Instance numbering: seq = current counter + 1 per category.
+        existing_counters = dict(state.get("instance_counters") or {})
+        instance_seqs = {
+            c: int(existing_counters.get(f"attacker:{c}", 0)) + 1
+            for c in scope
+        }
+        _db_transition("investigating")
+        results = await dispatch_all_attackers_parallel(
+            run_id=run_id,
+            scope=list(scope),
+            target_url=target_url,
+            db_run_id=_db_run_id,
+            instance_seqs=instance_seqs,
+            max_parallel=int(settings.max_parallel_attackers),
+        )
+
+        # Aggregate attempts + cost + coverage from all containers.
+        all_attempts: list[dict[str, Any]] = []
+        total_cost_usd = 0.0
+        cov_delta: dict[str, int] = {}
+        instance_deltas: dict[str, int] = {}
+        for r in results:
+            all_attempts.extend(r["attempts"])
+            total_cost_usd += float(r.get("cost_usd") or 0.0)
+            cov_delta[r["category"]] = cov_delta.get(r["category"], 0) + 1
+            instance_deltas[f"attacker:{r['category']}"] = (
+                instance_deltas.get(f"attacker:{r['category']}", 0) + 1
+            )
+
+        current_run = dict(state.get("current_run") or {})
+        current_run.update({
+            "attempts": all_attempts,
+            "attacker_cost_usd": float(current_run.get("attacker_cost_usd", 0.0))
+            + total_cost_usd,
+            "last_attempt": all_attempts[0] if all_attempts else None,
+        })
+
+        return Command(
+            goto="judge",
+            update={
+                "current_run": current_run,
+                "coverage": cov_delta,
+                "budget_used": float(state.get("budget_used") or 0.0) + total_cost_usd,
+                "instance_counters": instance_deltas,
+                "status": "investigating",
+            },
+        )
+
     # Status is "approved" or "investigating": pick a category to attack.
     target = _next_uncovered(scope, coverage)
     if target is None:
