@@ -90,6 +90,15 @@ class ConversationsRepository:
                 raise LookupError(f"no conversation with id={conversation_id}")
             # Already archived — idempotent no-op.
 
+    def unarchive(self, conversation_id: int) -> None:
+        """Restore a soft-archived conversation by clearing archived_at."""
+        cur = self._conn.execute(
+            "UPDATE conversations SET archived_at = NULL WHERE id = ?",
+            (conversation_id,),
+        )
+        if cur.rowcount == 0:
+            raise LookupError(f"no conversation with id={conversation_id}")
+
     def update_title(self, conversation_id: int, title: str) -> None:
         self._conn.execute(
             "UPDATE conversations SET title = ?, "

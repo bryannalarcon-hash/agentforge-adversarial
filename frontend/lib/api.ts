@@ -83,6 +83,7 @@ export interface Conversation {
   title: string;
   created_at: string;
   status: string;
+  archived_at?: string | null;
 }
 
 export interface ConversationMessage {

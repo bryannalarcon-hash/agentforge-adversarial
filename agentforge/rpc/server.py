@@ -275,6 +275,7 @@ def build_app() -> FastAPI:
     @app.get("/api/conversations")
     async def list_conversations(
         user_id: str = Depends(require_user_id),
+        archived: bool = False,
     ) -> JSONResponse:
         """List the calling user's conversations.
 
@@ -282,6 +283,9 @@ def build_app() -> FastAPI:
         convention. We resolve email → users.id then return the rows.
         Unknown email → empty list (consistent with the frontend's
         graceful-empty UX).
+
+        `?archived=1` returns ONLY archived rows (Q-022 follow-up). Default
+        excludes them.
         """
         users_repo = UsersRepository()
         try:
@@ -293,16 +297,24 @@ def build_app() -> FastAPI:
 
         conv_repo = ConversationsRepository()
         try:
-            rows = conv_repo.list_for_user(user.id)
+            if archived:
+                # Pull archived-only by listing all + filtering. (Cheaper than
+                # a new repo method since the count is small.)
+                all_rows = conv_repo.list_for_user(user.id, include_archived=True)
+                rows = [r for r in all_rows if r.archived_at is not None]
+            else:
+                rows = conv_repo.list_for_user(user.id)
         finally:
             conv_repo.close()
         return JSONResponse(
             [
                 {
                     "id": r.id,
-                    "title": r.title or f"Conversation #{r.id}",
+                    # Frontend renders "#{id} — {title}", so don't repeat the id here.
+                    "title": r.title or "Untitled",
                     "created_at": r.created_at,
-                    "status": "open",
+                    "archived_at": r.archived_at,
+                    "status": "archived" if r.archived_at else "open",
                 }
                 for r in rows
             ]
@@ -606,6 +618,22 @@ def build_app() -> FastAPI:
                 "filing_approval_state": row.filing_approval_state,
             }
         )
+
+    @app.post("/api/conversations/{conversation_id}/unarchive")
+    async def unarchive_conversation(
+        conversation_id: int,
+        user_id: str = Depends(require_user_id),
+    ) -> Response:
+        """Q-022 follow-up: restore a soft-archived conversation."""
+        repo = ConversationsRepository()
+        try:
+            try:
+                repo.unarchive(conversation_id)
+            except LookupError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+        finally:
+            repo.close()
+        return Response(status_code=204)
 
     @app.delete("/api/conversations/{conversation_id}")
     async def archive_conversation(

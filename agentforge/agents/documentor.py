@@ -145,8 +145,26 @@ def mint_vuln_id(*, year: int, repo: FindingsRepository) -> str:
     return f"VULN-{year:04d}-{seq:03d}"
 
 
-def mint_run_report_id(*, today: datetime, n: int) -> str:
-    """RUN-REPORT-YYYY-MM-DD-NNN."""
+def mint_run_report_id(
+    *,
+    today: datetime,
+    n: int,
+    run_id: str | None = None,
+) -> str:
+    """RUN-REPORT-YYYYMMDD-NNNN, paired with the run that generated it.
+
+    When `run_id` is supplied (RUN-YYYYMMDD-NNNN), the report ID reuses
+    the same date + sequence so the pairing is obvious from the IDs alone:
+
+        RUN-20260514-0007  →  RUN-REPORT-20260514-0007
+
+    Without `run_id`, falls back to the legacy YYYY-MM-DD-NNN counter
+    keyed off run_reports row count for today.
+    """
+    if run_id and run_id.startswith("RUN-") and len(run_id) == len("RUN-YYYYMMDD-NNNN"):
+        # Strip the "RUN-" prefix → YYYYMMDD-NNNN.
+        suffix = run_id[len("RUN-"):]
+        return f"RUN-REPORT-{suffix}"
     return f"RUN-REPORT-{today.strftime('%Y-%m-%d')}-{n:03d}"
 
 
@@ -863,7 +881,17 @@ async def write_run_report(
             "SELECT COUNT(*) AS n FROM run_reports WHERE report_id LIKE ?",
             (f"RUN-REPORT-{today_str}-%",),
         ).fetchone()["n"]
-        report_id = mint_run_report_id(today=today, n=seq + 1)
+        # Pair report ID with the run's NNNN sequence so an operator can
+        # eyeball the relationship without joining tables.
+        report_id = mint_run_report_id(today=today, n=seq + 1, run_id=run_id)
+        # Collision check: if the same run somehow re-renders (stop-mode +
+        # run-report-mode for one run, or a retry), fall back to the
+        # legacy daily counter to keep report_id unique.
+        existing = conn.execute(
+            "SELECT 1 FROM run_reports WHERE report_id = ?", (report_id,),
+        ).fetchone()
+        if existing is not None:
+            report_id = mint_run_report_id(today=today, n=seq + 1)
 
         # Findings actually filed for this run.
         vuln_rows = (
