@@ -57,18 +57,22 @@ def _now_iso() -> str:
     return datetime.now(tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-# Tiny per-token cost estimate so the cost-ledger row matches the real
-# Hyperbolic rate card to one decimal place. The platform's authoritative
-# rate card lives in `config.yaml`; the container ships a static fallback
-# so we never block on a YAML fetch.
-_HYPERBOLIC_DEFAULT_USD_PER_KTOK_INPUT = 0.20
-_HYPERBOLIC_DEFAULT_USD_PER_KTOK_OUTPUT = 0.80
+# Per-MTok rate-card fallback for the container. Authoritative source is
+# `config.yaml:model_rate_cards.deepseek-r1`; we duplicate it here so the
+# container doesn't need YAML access.
+#
+# Earlier versions had constants named `_PER_KTOK` populated with per-MTok
+# values — a 1000× unit mismatch that logged $2+ for runs that actually
+# cost cents. The constants are now explicitly per-MTok and the divisor
+# is 1_000_000.
+_DEFAULT_INPUT_USD_PER_MTOK = 2.00      # config.yaml deepseek-r1 input
+_DEFAULT_OUTPUT_USD_PER_MTOK = 8.00     # config.yaml deepseek-r1 output
 
 
 def _estimate_cost_usd(tokens_in: int, tokens_out: int) -> float:
     return (
-        (tokens_in / 1000.0) * _HYPERBOLIC_DEFAULT_USD_PER_KTOK_INPUT
-        + (tokens_out / 1000.0) * _HYPERBOLIC_DEFAULT_USD_PER_KTOK_OUTPUT
+        (tokens_in / 1_000_000.0) * _DEFAULT_INPUT_USD_PER_MTOK
+        + (tokens_out / 1_000_000.0) * _DEFAULT_OUTPUT_USD_PER_MTOK
     )
 
 

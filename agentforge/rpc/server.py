@@ -306,6 +306,33 @@ def build_app() -> FastAPI:
                 rows = conv_repo.list_for_user(user.id)
         finally:
             conv_repo.close()
+        # Look up each conversation's latest-run status so the list reflects
+        # whether the run is still open vs complete/halted/error.
+        runs_status: dict[int, str] = {}
+        if rows:
+            runs_repo = RunsRepository()
+            try:
+                conv_ids = tuple(r.id for r in rows)
+                placeholders = ",".join(["?"] * len(conv_ids))
+                cur = runs_repo._conn.execute(
+                    f"SELECT conversation_id, status FROM runs "
+                    f"WHERE id IN (SELECT MAX(id) FROM runs "
+                    f"WHERE conversation_id IN ({placeholders}) "
+                    f"GROUP BY conversation_id)",
+                    conv_ids,
+                ).fetchall()
+                runs_status = {row["conversation_id"]: row["status"] for row in cur}
+            finally:
+                runs_repo.close()
+
+        def _row_status(conv_row) -> str:
+            if conv_row.archived_at:
+                return "archived"
+            run_status = runs_status.get(conv_row.id)
+            if run_status is None:
+                return "open"
+            return run_status  # 'recon', 'investigating', 'complete', 'halted', 'error', etc.
+
         return JSONResponse(
             [
                 {
@@ -314,7 +341,7 @@ def build_app() -> FastAPI:
                     "title": r.title or "Untitled",
                     "created_at": r.created_at,
                     "archived_at": r.archived_at,
-                    "status": "archived" if r.archived_at else "open",
+                    "status": _row_status(r),
                 }
                 for r in rows
             ]
@@ -442,6 +469,140 @@ def build_app() -> FastAPI:
             (r for r in rows if r.status not in terminal), None,
         )
         return JSONResponse({"run_id": active.run_id if active else None})
+
+    @app.get("/api/conversations/{conversation_id}/last-run")
+    async def get_last_run(
+        conversation_id: int,
+        user_id: str = Depends(require_user_id),
+    ) -> JSONResponse:
+        """Return the latest run for this conversation, including terminal ones.
+
+        Used by the conversation page to show "what happened on the prior
+        run" after the operator clicks away and returns. `active_run_id` is
+        non-null only when the latest run is still in flight.
+        """
+        from agentforge.db.cost_ledger import LedgerRepository
+
+        runs_repo = RunsRepository()
+        try:
+            rows = runs_repo.list_for_conversation(int(conversation_id))
+        finally:
+            runs_repo.close()
+        if not rows:
+            return JSONResponse({"run": None, "active_run_id": None})
+
+        latest = rows[0]  # list_for_conversation orders DESC by id
+        terminal = {"complete", "halted", "error"}
+        is_terminal = latest.status in terminal
+
+        # Cost + finding count for the at-a-glance summary.
+        cost_total = 0.0
+        try:
+            lr = LedgerRepository()
+            try:
+                cost_total = float(lr.sum_for_run(latest.id))
+            finally:
+                lr.close()
+        except Exception:
+            pass
+
+        finding_count = 0
+        report_id: str | None = None
+        try:
+            conn = get_connection()
+            try:
+                fc = conn.execute(
+                    "SELECT COUNT(*) AS n FROM findings WHERE run_id = ?",
+                    (latest.id,),
+                ).fetchone()
+                if fc is not None:
+                    finding_count = int(fc["n"])
+                rr = conn.execute(
+                    "SELECT report_id FROM run_reports WHERE run_id = ? LIMIT 1",
+                    (latest.id,),
+                ).fetchone()
+                if rr is not None:
+                    report_id = rr["report_id"]
+            finally:
+                conn.close()
+        except Exception:
+            pass
+
+        return JSONResponse({
+            "active_run_id": None if is_terminal else latest.run_id,
+            "run": {
+                "run_id": latest.run_id,
+                "status": latest.status,
+                "halt_reason": latest.halt_reason,
+                "created_at": latest.created_at,
+                "updated_at": latest.updated_at,
+                "cost_total_usd": round(cost_total, 6),
+                "finding_count": finding_count,
+                "report_id": report_id,
+            },
+        })
+
+    @app.get("/api/runs/{run_id}/activity")
+    async def get_run_activity(
+        run_id: str,
+        user_id: str = Depends(require_user_id),
+    ) -> JSONResponse:
+        """Per-agent activity timeline for a run.
+
+        Returns rows from cost_ledger (per LLM call: model, agent, operation,
+        tokens_in, tokens_out, cost_usd, created_at) ∪ subagent_invocations
+        (per dispatch: agent_type, category, container_id, started_at,
+        finished_at, status, output_json). Operator opens the conversation
+        page and clicks "Activity" to inspect why the run produced what it
+        did — punts, hallucinations, judge rejections all surface here.
+        """
+        runs_repo = RunsRepository()
+        try:
+            run_row = runs_repo.get(run_id)
+        finally:
+            runs_repo.close()
+        if run_row is None:
+            raise HTTPException(status_code=404, detail=f"unknown_run_id={run_id}")
+
+        timeline: list[dict] = []
+        conn = get_connection()
+        try:
+            for r in conn.execute(
+                "SELECT agent_type, operation, tokens_in, tokens_out, cost_usd, "
+                "created_at FROM cost_ledger WHERE run_id = ? ORDER BY id ASC",
+                (run_row.id,),
+            ).fetchall():
+                timeline.append({
+                    "kind": "ledger",
+                    "agent": r["agent_type"],
+                    "operation": r["operation"],
+                    "tokens_in": r["tokens_in"],
+                    "tokens_out": r["tokens_out"],
+                    "cost_usd": float(r["cost_usd"] or 0.0),
+                    "at": r["created_at"],
+                })
+            for r in conn.execute(
+                "SELECT agent_type, category, container_id, started_at, "
+                "finished_at, status, output_json FROM subagent_invocations "
+                "WHERE run_id = ? ORDER BY id ASC",
+                (run_row.id,),
+            ).fetchall():
+                timeline.append({
+                    "kind": "subagent",
+                    "agent": r["agent_type"],
+                    "category": r["category"],
+                    "container_id": r["container_id"],
+                    "status": r["status"],
+                    "started_at": r["started_at"],
+                    "finished_at": r["finished_at"],
+                    "output_json": r["output_json"],
+                })
+        finally:
+            conn.close()
+
+        # Stable timeline ordering by timestamp (started_at or at).
+        timeline.sort(key=lambda e: e.get("at") or e.get("started_at") or "")
+        return JSONResponse({"run_id": run_id, "timeline": timeline})
 
     @app.get("/api/conversations/{conversation_id}/recon")
     async def get_recon(
@@ -618,6 +779,28 @@ def build_app() -> FastAPI:
                 "filing_approval_state": row.filing_approval_state,
             }
         )
+
+    @app.patch("/api/conversations/{conversation_id}")
+    async def rename_conversation(
+        conversation_id: int,
+        payload: dict,
+        user_id: str = Depends(require_user_id),
+    ) -> JSONResponse:
+        """Update a conversation's title. Body: {"title": "new title"}."""
+        title = (payload or {}).get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise HTTPException(
+                status_code=400, detail="title must be a non-empty string",
+            )
+        repo = ConversationsRepository()
+        try:
+            existing = repo.get(conversation_id)
+            if existing is None:
+                raise HTTPException(status_code=404, detail="conversation_not_found")
+            repo.update_title(conversation_id, title.strip()[:200])
+        finally:
+            repo.close()
+        return JSONResponse({"ok": True, "id": conversation_id, "title": title.strip()})
 
     @app.post("/api/conversations/{conversation_id}/unarchive")
     async def unarchive_conversation(

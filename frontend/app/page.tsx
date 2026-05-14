@@ -5,6 +5,7 @@ import { formatDate } from "@/lib/formatters";
 import NewConversationButton from "./new-conversation-button";
 import DeleteConversationButton from "./delete-conversation-button";
 import UnarchiveConversationButton from "./unarchive-conversation-button";
+import RenameConversationButton from "./rename-conversation-button";
 
 // Force dynamic so the searchParams toggle (?archived=1) actually re-runs
 // the server fetch when the user flips between active and archived views.
@@ -83,6 +84,9 @@ export default async function HomePage({
               </Link>
               <span className="flex items-center text-xs text-gray-500">
                 {c.status} · {formatDate(c.created_at)}
+                {!showingArchived && (
+                  <RenameConversationButton id={c.id} current={c.title} />
+                )}
                 {showingArchived ? (
                   <UnarchiveConversationButton id={c.id} />
                 ) : (

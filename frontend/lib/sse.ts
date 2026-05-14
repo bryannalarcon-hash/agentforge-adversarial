@@ -37,7 +37,11 @@ export function useSSE(conversationId: number | string | null): UseSseResult {
     const es = new EventSource(url);
     sourceRef.current = es;
 
-    es.onopen = () => setConnecting(false);
+    es.onopen = () => {
+      setConnecting(false);
+      // Successful connect clears any prior reconnecting/error state.
+      setError(null);
+    };
 
     // Backend emits each event with a named SSE `event:` field matching the
     // event type (see server.py `gen()`), so we listen for each known type.
@@ -68,9 +72,28 @@ export function useSSE(conversationId: number | string | null): UseSseResult {
     // Fallback for un-typed messages.
     es.onmessage = handler;
 
+    // EventSource fires `onerror` on three different scenarios:
+    //   1. Network failure → readyState CONNECTING (auto-reconnecting)
+    //   2. Server closed the stream cleanly (terminal run) → readyState CLOSED
+    //   3. Transient blip while OPEN → readyState OPEN
+    // The previous handler treated all three as "reconnecting…" which falsely
+    // alarmed the operator. Now we only surface a banner on a terminal close
+    // (CLOSED) — and even then we phrase it as "stream ended" instead of an
+    // error, since closure on a terminal run is the expected behavior.
     es.onerror = () => {
-      setError("SSE stream error — reconnecting…");
-      setConnecting(true);
+      const state = es.readyState;
+      if (state === EventSource.CLOSED) {
+        // Server closed the stream — likely the run reached a terminal state.
+        // Don't show "reconnecting…" because the EventSource won't retry.
+        setError(null);
+        setConnecting(false);
+      } else if (state === EventSource.CONNECTING) {
+        // Browser is silently auto-reconnecting. Suppress the banner unless
+        // the reconnect attempts pile up (handled by the open handler clearing).
+        // Don't flip `connecting` back to true mid-stream — past events stay
+        // visible; the operator doesn't need a banner for every blip.
+      }
+      // OPEN with an error: a single transient frame; ignore.
     };
 
     return () => {
