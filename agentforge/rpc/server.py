@@ -1093,6 +1093,22 @@ def build_app() -> FastAPI:
                 logging.getLogger(__name__).exception(
                     "resume graph failed for run_id=%s: %s", run_id, exc,
                 )
+                # Persist the failure so the DB row doesn't stay stuck at its
+                # last-known status.
+                try:
+                    from agentforge.db.runs import RunsRepository as _RR
+                    _rr = _RR()
+                    try:
+                        _rr.transition(
+                            run_id, "error",
+                            halt_reason=f"{exc.__class__.__name__}: {str(exc)}"[:200],
+                        )
+                    except Exception:
+                        pass
+                    finally:
+                        _rr.close()
+                except Exception:
+                    pass
                 try:
                     await bus.publish(
                         run_id,
@@ -1218,6 +1234,25 @@ def build_app() -> FastAPI:
                         config={"configurable": {"thread_id": run_id}},
                     )
             except Exception as exc:  # pragma: no cover — covered by EvalSubAgent
+                import logging
+                logging.getLogger(__name__).exception(
+                    "start-investigation graph failed for run_id=%s: %s", run_id, exc,
+                )
+                # Persist the failure so the DB row doesn't stay stuck at 'recon'.
+                try:
+                    from agentforge.db.runs import RunsRepository as _RR
+                    _rr = _RR()
+                    try:
+                        _rr.transition(
+                            run_id, "error",
+                            halt_reason=f"{exc.__class__.__name__}: {str(exc)}"[:200],
+                        )
+                    except Exception:
+                        pass
+                    finally:
+                        _rr.close()
+                except Exception:
+                    pass
                 # Surface the failure on the SSE stream so the UI doesn't
                 # spin forever. Keep the exception text short — the full
                 # traceback is in the platform logs.
@@ -1228,10 +1263,6 @@ def build_app() -> FastAPI:
                     )
                 except Exception:
                     pass
-                import logging
-                logging.getLogger(__name__).exception(
-                    "start-investigation graph failed for run_id=%s: %s", run_id, exc,
-                )
 
         # Wrap the spawn itself so we can publish error if scheduling fails.
         try:
