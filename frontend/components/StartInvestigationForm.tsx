@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 interface TargetOption {
@@ -88,6 +89,7 @@ export default function StartInvestigationForm({
   conversationId,
   initialActiveRunId,
 }: Props) {
+  const router = useRouter();
   const [targets, setTargets] = useState<TargetOption[] | null>(null);
   const [targetsErr, setTargetsErr] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(defaultFormState);
@@ -218,6 +220,10 @@ export default function StartInvestigationForm({
         setActiveRunId(parsed.run_id);
         // Allow the recon link to surface as soon as the run is registered.
         setReconUnlocked(true);
+        // Q-027: refresh server-component state so the page-level mode
+        // toggle re-evaluates (`messages.length > 0` now → ConversationView
+        // takes over).
+        router.refresh();
       } else {
         setSubmitError("backend returned no run_id");
       }
