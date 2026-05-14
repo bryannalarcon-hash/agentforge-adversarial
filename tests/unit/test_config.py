@@ -181,10 +181,14 @@ def test_config_module_has_at_most_one_os_environ_lookup():
 
 
 def test_settings_loads_with_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    """With no .env present, Settings still loads with default values."""
-    # Point YAML loader at a non-existent file so we don't pull config.yaml in.
+    """With no .env present, Settings still loads with default values.
+
+    Q-008 changed two defaults: use_real_apis is now True (real-as-default),
+    and target_url is now required — so we provide it explicitly here to
+    isolate the assertion to the other fields.
+    """
     monkeypatch.setenv("AGENTFORGE_CONFIG_YAML", str(tmp_path / "missing.yaml"))
-    # Clear env that would override defaults.
+    monkeypatch.setenv("TARGET_URL", "http://test.local")
     for key in ("DATABASE_URL", "USE_REAL_APIS", "LOG_LEVEL"):
         monkeypatch.delenv(key, raising=False)
 
@@ -193,7 +197,7 @@ def test_settings_loads_with_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path:
     s = Settings(_env_file=None)  # type: ignore[call-arg]
 
     assert s.database_url == "sqlite:///data/agentforge.db"
-    assert s.use_real_apis is False
+    assert s.use_real_apis is True  # Q-008 Option B: real-as-default
     assert s.log_level == "INFO"
 
 

@@ -1220,13 +1220,12 @@ def build_app() -> FastAPI:
         import hashlib
         import hmac
         import json as _json
-        import os
 
-        secret = os.environ.get("DEPLOY_WEBHOOK_SECRET")
-        if not secret:
+        if settings.deploy_webhook_secret is None:
             raise HTTPException(
                 status_code=503, detail="deploy_webhook_secret_not_configured",
             )
+        secret = settings.deploy_webhook_secret.get_secret_value()
 
         raw_body = await request.body()
         try:

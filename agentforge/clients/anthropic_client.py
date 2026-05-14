@@ -14,8 +14,13 @@ def build_anthropic_client() -> Any:
     With `record_mock_responses=True` and `use_real_apis=True`, wraps the
     real client so each `messages.create()` call is captured to the
     in-memory recorder for later promotion to a fixture file.
+
+    Q-008 gate: requesting a mock outside `AGENTFORGE_TESTING=true`
+    raises RuntimeError so production never silently degrades.
     """
     if not settings.use_real_apis:
+        from agentforge.clients._mock_gate import assert_mock_allowed
+        assert_mock_allowed("Anthropic")
         return get_mock_anthropic_client()
 
     # Local import keeps the real SDK out of the import graph for

@@ -9,7 +9,10 @@ from agentforge.mocks import get_mock_cohere_client
 
 
 def build_cohere_client() -> Any:
+    """Q-008 gate: mock requested without AGENTFORGE_TESTING=true → RuntimeError."""
     if not settings.use_real_apis:
+        from agentforge.clients._mock_gate import assert_mock_allowed
+        assert_mock_allowed("Cohere")
         return get_mock_cohere_client()
 
     import cohere  # noqa: PLC0415

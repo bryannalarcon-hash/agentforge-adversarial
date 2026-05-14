@@ -24,6 +24,20 @@ from typing import Iterator
 import pytest
 
 
+# Q-008: enable the mock-as-opt-in gate for the entire test session.
+# AGENTFORGE_TESTING=true allows mock client construction; USE_REAL_APIS=false
+# tells the factories to RETURN mocks (otherwise they'd return real SDKs).
+# Production deploys never set either; the live stack runs USE_REAL_APIS=true
+# (Q-008 default) and AGENTFORGE_TESTING unset.
+# Setting at module import time means even module-level imports in test files
+# (e.g. `from agentforge.clients import get_anthropic_client`) succeed.
+os.environ.setdefault("AGENTFORGE_TESTING", "true")
+os.environ.setdefault("USE_REAL_APIS", "false")
+# Provide a target_url default so tests don't need to set TARGET_URL.
+# Q-008 requires TARGET_URL in production; tests get a benign placeholder.
+os.environ.setdefault("TARGET_URL", "http://mock-target:8300")
+
+
 @pytest.fixture(autouse=True)
 def _restore_config_module_after_test(monkeypatch: pytest.MonkeyPatch):
     """Tests that reload `agentforge.config` mutate module-level globals

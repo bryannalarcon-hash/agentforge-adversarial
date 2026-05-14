@@ -22,8 +22,8 @@ HEALTH_URL     ?= http://localhost:8080/health
 
 # ─── Phony targets ────────────────────────────────────────────────────────
 .PHONY: help build-subagents build-subagent-base build-subagent-prompt-injection \
-        check-docker print-image-tags up down clean restart logs health \
-        ensure-subagent-net
+        check-docker print-image-tags up up-test down clean restart logs health \
+        ensure-subagent-net demo-e2e
 
 help:                                     ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | sort | \
@@ -61,11 +61,15 @@ ensure-subagent-net: check-docker          ## Create the sub-agent docker networ
 	@docker network inspect $(SUBAGENT_NET) >/dev/null 2>&1 || \
 	    docker network create $(SUBAGENT_NET) >/dev/null
 
-up: check-docker ensure-subagent-net       ## Bring up the full stack (waits for healthy)
+up: check-docker ensure-subagent-net       ## Bring up the full stack — REAL APIs by default (Q-008)
 	docker compose -f $(COMPOSE_FILE) up -d --wait
 
+up-test: check-docker ensure-subagent-net  ## Bring up the stack WITH mock-* services (overlay)
+	docker compose -f $(COMPOSE_FILE) -f docker-compose.test.yml up -d --wait
+
 down: check-docker                         ## Stop the stack (keeps volumes)
-	docker compose -f $(COMPOSE_FILE) down
+	docker compose -f $(COMPOSE_FILE) -f docker-compose.test.yml down 2>/dev/null || \
+	    docker compose -f $(COMPOSE_FILE) down
 
 clean: check-docker                        ## Stop the stack and DROP volumes (data loss)
 	docker compose -f $(COMPOSE_FILE) down -v

@@ -14,8 +14,13 @@ from agentforge.mocks import get_mock_hyperbolic_client
 
 
 def build_hyperbolic_client() -> Any:
-    """Return a real `openai.OpenAI` (pointed at Hyperbolic) or the mock."""
+    """Return a real `openai.OpenAI` (pointed at Hyperbolic) or the mock.
+
+    Q-008 gate: mock requested without AGENTFORGE_TESTING=true → RuntimeError.
+    """
     if not settings.use_real_apis:
+        from agentforge.clients._mock_gate import assert_mock_allowed
+        assert_mock_allowed("Hyperbolic")
         return get_mock_hyperbolic_client()
 
     import openai  # noqa: PLC0415

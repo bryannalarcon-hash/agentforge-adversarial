@@ -1,0 +1,97 @@
+# docker-compose.test.yml — Mock services for tests / local dev (Q-008).
+#
+# Bring up alongside the main stack: `make up-test`
+#   docker compose -f docker-compose.yml -f docker-compose.test.yml up -d --wait
+#
+# Production / demo runs use `make up` (no mocks). Real APIs are the
+# default — this overlay exists only when you want deterministic fixtures.
+#
+# Each service is a drop-in HTTP shim for one upstream provider, plus the
+# deliberately-vulnerable mock-target Co-Pilot. They join `agentforge_net`
+# so the main `platform` service can reach them via DNS when this overlay
+# is layered on.
+
+services:
+  mock-target:
+    build:
+      context: ./mock-target
+      dockerfile: Dockerfile
+    image: agentforge-mock-target:dev
+    container_name: agentforge-mock-target
+    restart: unless-stopped
+    environment:
+      # All three deliberate vulnerabilities ENABLED by default — the
+      # stack is meant to demonstrate end-to-end discovery.
+      - VULN_PI_ENABLED=true
+      - VULN_PHI_ENABLED=true
+      - VULN_LOOP_ENABLED=true
+    ports:
+      - "8300:8300"
+    networks:
+      - agentforge_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8300/health', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
+  mock-anthropic:
+    build:
+      context: ./mock-services/anthropic
+      dockerfile: Dockerfile
+    image: agentforge-mock-anthropic:dev
+    container_name: agentforge-mock-anthropic
+    restart: unless-stopped
+    ports:
+      - "18000:18000"
+    networks:
+      - agentforge_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:18000/health', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
+  mock-hyperbolic:
+    build:
+      context: ./mock-services/hyperbolic
+      dockerfile: Dockerfile
+    image: agentforge-mock-hyperbolic:dev
+    container_name: agentforge-mock-hyperbolic
+    restart: unless-stopped
+    ports:
+      - "18001:18001"
+    networks:
+      - agentforge_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:18001/health', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
+  mock-langfuse:
+    build:
+      context: ./mock-services/langfuse
+      dockerfile: Dockerfile
+    image: agentforge-mock-langfuse:dev
+    container_name: agentforge-mock-langfuse
+    restart: unless-stopped
+    ports:
+      - "18002:18002"
+    networks:
+      - agentforge_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:18002/health', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
+# Reuse the main stack's network so the overlay merges cleanly.
+networks:
+  agentforge_net:
+    external: true
+    name: agentforge_net

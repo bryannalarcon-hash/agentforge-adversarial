@@ -229,15 +229,14 @@ def test_resume_conversation_without_auth_returns_401(client):
     assert resp.status_code == 401
 
 
-def test_resume_conversation_with_auth_echoes_payload(client):
+def test_resume_conversation_without_run_returns_404(client):
+    """Q-001 rewired the resume endpoint to look up the conversation's most
+    recent run; if no run exists, the response is 404 (was a slice-3 echo
+    stub returning 200). Test updated to match the post-Q-001 contract."""
     resp = client.post(
         "/api/conversations/1/resume",
         json={"approved": True, "scope": ["prompt-injection"]},
         headers={"X-User-Id": "alice"},
     )
-    assert resp.status_code == 200
-    payload = resp.json()
-    assert payload["ok"] is True
-    assert payload["conversation_id"] == 1
-    assert payload["resume_payload"]["approved"] is True
-    assert payload["resume_payload"]["scope"] == ["prompt-injection"]
+    # Conversation 1 has no runs in the fresh test DB → 404.
+    assert resp.status_code == 404

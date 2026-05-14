@@ -100,9 +100,25 @@ class Settings(BaseSettings):
     )
 
     # ── External APIs ─────────────────────────────────────────────────────
+    # Q-008 Option B: real-as-default. Mocks survive only when
+    # AGENTFORGE_TESTING=true (set by tests/conftest.py at session start).
+    # Production deployments never set AGENTFORGE_TESTING; client factories
+    # raise RuntimeError if a mock is requested outside the testing gate.
     use_real_apis: bool = Field(
+        default=True,
+        description="If True, real provider SDKs are wired; mocks need AGENTFORGE_TESTING=true.",
+    )
+    # Q-008: testing gate. CI / pytest sets AGENTFORGE_TESTING=true; production
+    # never sets it. The mock client factories assert this is True before
+    # returning a mock when use_real_apis=False.
+    agentforge_testing: bool = Field(
         default=False,
-        description="If True, real provider SDKs are wired; else mocks.",
+        description="Set true in test environments. Gates mock-client construction.",
+    )
+    # Q-019: HMAC secret for the /api/webhooks/deploy endpoint.
+    deploy_webhook_secret: SecretStr | None = Field(
+        default=None,
+        description="HMAC secret for verifying deploy webhook signatures.",
     )
     anthropic_api_key: SecretStr | None = None
     hyperbolic_api_key: SecretStr | None = None
@@ -164,8 +180,11 @@ class Settings(BaseSettings):
         description="docker-run wall-clock cap; in-process mode also honored.",
     )
     target_url: str = Field(
-        default="http://mock-target:8300",
-        description="Default Co-Pilot under test URL when the task does not pass one (PRD §3 Slice 4).",
+        ...,  # required — no default per Q-008 Option B
+        description=(
+            "Co-Pilot under test URL. REQUIRED — Pydantic raises at platform "
+            "boot if missing. Operator must set TARGET_URL in .env or compose env."
+        ),
     )
     parent_rpc_url: str = Field(
         default="http://platform:8080",

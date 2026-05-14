@@ -14,7 +14,10 @@ from agentforge.mocks import get_mock_langfuse_client
 
 
 def build_langfuse_client() -> Any:
+    """Q-008 gate: mock requested without AGENTFORGE_TESTING=true → RuntimeError."""
     if not settings.use_real_apis:
+        from agentforge.clients._mock_gate import assert_mock_allowed
+        assert_mock_allowed("Langfuse")
         return get_mock_langfuse_client()
 
     from langfuse import Langfuse  # noqa: PLC0415
