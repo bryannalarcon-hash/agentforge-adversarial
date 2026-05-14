@@ -607,6 +607,28 @@ def build_app() -> FastAPI:
             }
         )
 
+    @app.delete("/api/conversations/{conversation_id}")
+    async def archive_conversation(
+        conversation_id: int,
+        user_id: str = Depends(require_user_id),
+    ) -> Response:
+        """Q-022: soft-archive a conversation. Returns 204 on success, 404 if unknown.
+
+        Audit-trail rows (runs, findings, cost_ledger, regression_cases,
+        run_reports) are intentionally untouched — archived conversations
+        keep their associated investigation history visible via the DB
+        viewer or the runs-by-conversation list endpoint.
+        """
+        repo = ConversationsRepository()
+        try:
+            try:
+                repo.archive(conversation_id)
+            except LookupError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+        finally:
+            repo.close()
+        return Response(status_code=204)
+
     @app.delete("/api/findings/{vuln_id}")
     async def delete_finding(
         vuln_id: str,

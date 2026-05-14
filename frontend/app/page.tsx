@@ -3,6 +3,7 @@ import Layout from "@/components/Layout";
 import { platformJson, type Conversation } from "@/lib/api";
 import { formatDate } from "@/lib/formatters";
 import NewConversationButton from "./new-conversation-button";
+import DeleteConversationButton from "./delete-conversation-button";
 
 async function loadConversations(): Promise<Conversation[]> {
   try {
@@ -37,8 +38,9 @@ export default async function HomePage() {
               >
                 #{c.id} — {c.title}
               </Link>
-              <span className="text-xs text-gray-500">
+              <span className="flex items-center text-xs text-gray-500">
                 {c.status} · {formatDate(c.created_at)}
+                <DeleteConversationButton id={c.id} />
               </span>
             </li>
           ))}

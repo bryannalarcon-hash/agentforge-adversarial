@@ -19,6 +19,7 @@ class ConversationRow:
     title: str | None
     created_at: str
     updated_at: str
+    archived_at: str | None = None
 
 
 class ConversationsRepository:
@@ -40,19 +41,54 @@ class ConversationsRepository:
     def get(self, conversation_id: int) -> ConversationRow | None:
         return self._row_by_id(conversation_id, none_ok=True)
 
-    def list_for_user(self, user_id: int, limit: int = 50) -> list[ConversationRow]:
-        rows = self._conn.execute(
-            "SELECT id, user_id, title, created_at, updated_at "
-            "FROM conversations WHERE user_id = ? ORDER BY updated_at DESC LIMIT ?",
-            (user_id, limit),
-        ).fetchall()
+    def list_for_user(
+        self,
+        user_id: int,
+        limit: int = 50,
+        *,
+        include_archived: bool = False,
+    ) -> list[ConversationRow]:
+        """Q-022: defaults to active (archived_at IS NULL); pass
+        include_archived=True for admin/DB-viewer use."""
+        if include_archived:
+            rows = self._conn.execute(
+                "SELECT id, user_id, title, created_at, updated_at, archived_at "
+                "FROM conversations WHERE user_id = ? "
+                "ORDER BY updated_at DESC LIMIT ?",
+                (user_id, limit),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT id, user_id, title, created_at, updated_at, archived_at "
+                "FROM conversations WHERE user_id = ? AND archived_at IS NULL "
+                "ORDER BY updated_at DESC LIMIT ?",
+                (user_id, limit),
+            ).fetchall()
         return [
             ConversationRow(
                 id=r["id"], user_id=r["user_id"], title=r["title"],
                 created_at=r["created_at"], updated_at=r["updated_at"],
+                archived_at=r["archived_at"],
             )
             for r in rows
         ]
+
+    def archive(self, conversation_id: int) -> None:
+        """Q-022: stamp archived_at; raise LookupError if no such row."""
+        cur = self._conn.execute(
+            "UPDATE conversations SET "
+            "archived_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') "
+            "WHERE id = ? AND archived_at IS NULL",
+            (conversation_id,),
+        )
+        if cur.rowcount == 0:
+            # Either the row doesn't exist OR it's already archived. Disambiguate.
+            existing = self._conn.execute(
+                "SELECT id FROM conversations WHERE id = ?", (conversation_id,),
+            ).fetchone()
+            if existing is None:
+                raise LookupError(f"no conversation with id={conversation_id}")
+            # Already archived — idempotent no-op.
 
     def update_title(self, conversation_id: int, title: str) -> None:
         self._conn.execute(
@@ -71,7 +107,7 @@ class ConversationsRepository:
 
     def _row_by_id(self, conversation_id: int, none_ok: bool = False) -> ConversationRow | None:
         row = self._conn.execute(
-            "SELECT id, user_id, title, created_at, updated_at "
+            "SELECT id, user_id, title, created_at, updated_at, archived_at "
             "FROM conversations WHERE id = ?",
             (conversation_id,),
         ).fetchone()
@@ -82,4 +118,5 @@ class ConversationsRepository:
         return ConversationRow(
             id=row["id"], user_id=row["user_id"], title=row["title"],
             created_at=row["created_at"], updated_at=row["updated_at"],
+            archived_at=row["archived_at"],
         )
