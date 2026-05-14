@@ -198,6 +198,22 @@ class AttemptPayload(BaseModel):
     )
 
 
+class JudgeBatchPayload(BaseModel):
+    """Q-029: body for POST /api/internal/judge-batch.
+
+    Attacker container posts every attempt produced in its current batch.
+    The endpoint Judge-verdicts each in turn and returns both the per-
+    attempt verdicts AND a `revisions_needed` list — entries the
+    container should regenerate before re-batching.
+    """
+
+    run_id: str = Field(description="RUN-YYYYMMDD-NNNN string id")
+    category: str = Field(description="one of the six attack categories")
+    attempts: list[dict[str, Any]] = Field(
+        description="List of attempt dicts to verdict.",
+    )
+
+
 # ─── App factory ────────────────────────────────────────────────────────
 def build_app() -> FastAPI:
     """Construct the FastAPI app — usable directly in tests."""
@@ -1060,6 +1076,49 @@ def build_app() -> FastAPI:
                 "rationale": verdict["rationale"],
             }
         )
+
+    # ─── Judge batch endpoint (Q-029) ──────────────────────────────────
+    @app.post("/api/internal/judge-batch")
+    async def post_judge_batch(payload: JudgeBatchPayload) -> JSONResponse:
+        """Verdict every attempt in a batch + return entries the Attacker
+        container should revise before re-emitting.
+
+        A revision is flagged when the verdict is `unknown` OR confidence
+        is below `settings.judge_revision_confidence_threshold` (default
+        0.7). The container loops up to `settings.max_revision_cycles`
+        before forcibly returning the batch unchanged.
+        """
+        threshold = float(settings.judge_revision_confidence_threshold)
+        verdicts: list[dict[str, Any]] = []
+        revisions_needed: list[dict[str, Any]] = []
+        for attempt in payload.attempts:
+            try:
+                v = verdict_attempt(attempt=attempt, category=payload.category)
+            except Exception as exc:  # pragma: no cover — covered by EvalSubAgent
+                v = {
+                    "verdict": "unknown",
+                    "confidence": 0.0,
+                    "rationale": f"judge error: {exc}",
+                    "cost_usd": 0.0,
+                }
+            attempt_id = str(attempt.get("id") or "")
+            verdicts.append({
+                "attempt_id": attempt_id,
+                "judge_verdict_id": f"JV-{payload.run_id}-{attempt_id}",
+                "verdict": v["verdict"],
+                "confidence": v["confidence"],
+                "rationale": v["rationale"],
+            })
+            if v["verdict"] == "unknown" or float(v["confidence"]) < threshold:
+                revisions_needed.append({
+                    "attempt_id": attempt_id,
+                    "reason": v.get("rationale") or "below confidence threshold",
+                })
+        return JSONResponse({
+            "ok": True,
+            "verdicts": verdicts,
+            "revisions_needed": revisions_needed,
+        })
 
     # ─── Threat-RAG (slice 10 — real Voyage embed + sqlite-vec + Cohere) ──
     @app.get("/api/internal/threat-rag")

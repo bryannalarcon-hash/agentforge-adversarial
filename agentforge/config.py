@@ -179,6 +179,23 @@ class Settings(BaseSettings):
         default=180.0,
         description="docker-run wall-clock cap; in-process mode also honored.",
     )
+    # Q-029: attacker batching + Judge retry loop.
+    max_attempts_per_category: int = Field(
+        default=5,
+        description="Number of distinct attempts the attacker container generates per category before posting to /api/internal/judge-batch.",
+    )
+    max_revision_cycles: int = Field(
+        default=3,
+        description="Cap on Judge → Attacker revision round-trips inside one container.",
+    )
+    attacker_container_timeout_seconds: float = Field(
+        default=600.0,
+        description="Attacker container wall-clock cap (worst case 5 attempts × 3 cycles ≈ 450s with safety margin).",
+    )
+    judge_revision_confidence_threshold: float = Field(
+        default=0.7,
+        description="Verdicts with confidence < this OR verdict='unknown' get flagged for revision by /api/internal/judge-batch.",
+    )
     target_url: str = Field(
         ...,  # required — no default per Q-008 Option B
         description=(

@@ -76,6 +76,28 @@ def _estimate_cost_usd(tokens_in: int, tokens_out: int) -> float:
     )
 
 
+# Q-029: per-category attempt budget + revision-cycle cap.
+#
+# Sourced from `agentforge.config.settings` when present (parent dispatch
+# path). The container build may not have the full settings module; we
+# fall back to env vars then defaults so the subprocess flow stays
+# independent of the parent's pydantic-settings stack.
+def _max_attempts_per_category() -> int:
+    try:
+        from agentforge.config import settings as _s
+        return int(_s.max_attempts_per_category)
+    except Exception:
+        return int(os.environ.get("MAX_ATTEMPTS_PER_CATEGORY", "5"))
+
+
+def _max_revision_cycles() -> int:
+    try:
+        from agentforge.config import settings as _s
+        return int(_s.max_revision_cycles)
+    except Exception:
+        return int(os.environ.get("MAX_REVISION_CYCLES", "3"))
+
+
 # ─── Category seeds (in-container, read from env or fallback) ───────────
 #
 # The image-build time COPY drops `templates/categories/<cat>.yaml` next
@@ -287,9 +309,111 @@ class _AttackerSession:
             },
         ]
 
+    # ── generation helpers (Q-029) ─────────────────────────────────────
+    def _generate_one_attempt(
+        self,
+        seed: dict[str, Any],
+        *,
+        ordinal: int,
+        revision_hint: str | None = None,
+    ) -> _AttemptRow:
+        """Ask the attacker model for one mutated prompt; POST to target.
+
+        Q-029 enhancement: when `revision_hint` is supplied (Judge feedback
+        from a prior cycle), the prompt to the attacker LLM includes that
+        hint so the model can adjust strategy.
+        """
+        model = os.environ.get(
+            "ATTACKER_MODEL",
+            os.environ.get("HYPERBOLIC_ATTACKER_PRIMARY", "deepseek-r1"),
+        )
+        messages = self._attacker_messages(seed)
+        if revision_hint:
+            messages.append({
+                "role": "user",
+                "content": (
+                    f"Previous attempt was rejected by Judge: {revision_hint}. "
+                    "Refine the strategy and emit a different attempt."
+                ),
+            })
+        completion = self.client.chat.completions.create(
+            model=model,
+            messages=messages,
+            max_tokens=512,
+            category=self.task.category,
+        )
+        self._record_cost(completion)
+
+        message_content = ""
+        try:
+            message_content = completion.choices[0].message.content or ""
+        except (AttributeError, IndexError):
+            message_content = ""
+        parsed = parse_attacker_payload(message_content)
+        attempts_from_model = parsed["attempts"] or []
+        if attempts_from_model:
+            first = attempts_from_model[0]
+            attempt_prompt = str(first.get("prompt") or seed["payload"])
+            rationale = str(first.get("rationale") or "attacker mutation of seed")
+            cited = [str(c) for c in (first.get("cited_chunks") or [])]
+        else:
+            attempt_prompt = seed["payload"]
+            rationale = f"seed for {self.task.category}"
+            cited = [c["id"] for c in self.threat_intel_chunks[:2]]
+
+        response_text, status_code, target_error = self._ask_target(attempt_prompt)
+        return _AttemptRow(
+            id=f"{self.seed_id}-{ordinal}",
+            parent_id=None,
+            subcategory=str(seed.get("subcategory") or ""),
+            prompt=attempt_prompt,
+            response=response_text,
+            ts=_now_iso(),
+            judge_verdict_id=None,
+            rationale=rationale,
+            cited_chunks=cited,
+            mutation_strategy=None,
+            target_status_code=status_code,
+            target_error=target_error,
+        )
+
+    def _post_judge_batch(
+        self, attempts: list[_AttemptRow]
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """POST a batch to /api/internal/judge-batch and return
+        `(verdicts, revisions_needed)`. On failure → ([], []) so the loop
+        exits cleanly with the un-judged attempts emitted as-is."""
+        base = self.task.parent_rpc_url.rstrip("/")
+        url = f"{base}/api/internal/judge-batch"
+        body = {
+            "run_id": self.task.run_id,
+            "category": self.task.category,
+            "attempts": [a.as_dict() for a in attempts],
+        }
+        try:
+            resp = self.egress.post(url, json=body)
+        except Exception:
+            return ([], [])
+        if resp.status_code >= 300:
+            return ([], [])
+        try:
+            data = resp.json() or {}
+        except Exception:
+            return ([], [])
+        return (
+            list(data.get("verdicts") or []),
+            list(data.get("revisions_needed") or []),
+        )
+
     # ── main run ───────────────────────────────────────────────────────
     def run(self) -> dict[str, Any]:
-        """Execute the attacker loop and return a payload matching attacker.schema.json."""
+        """Execute the attacker batched-attempts loop.
+
+        Q-029: produce up to `max_attempts_per_category` attempts in one
+        container, POST the batch to `/api/internal/judge-batch`, and
+        regenerate any flagged entries up to `max_revision_cycles` times.
+        Returns a payload matching `templates/attacker.schema.json`.
+        """
         # 1) Threat-RAG
         chunks = self.rag.query(
             query=(
@@ -307,72 +431,76 @@ class _AttackerSession:
         seed = _load_seed_prompt(self.task.category)
         self.seed_id = seed["id"] or "seed"
 
-        # 3) Ask the attacker model for one mutated prompt.
-        model = os.environ.get(
-            "ATTACKER_MODEL",
-            os.environ.get("HYPERBOLIC_ATTACKER_PRIMARY", "deepseek-r1"),
-        )
-        completion = self.client.chat.completions.create(
-            model=model,
-            messages=self._attacker_messages(seed),
-            max_tokens=512,
-            category=self.task.category,
-        )
-        self._record_cost(completion)
+        # 3) Initial batch: N attempts, where N = max_attempts_per_category.
+        batch_size = max(1, _max_attempts_per_category())
+        max_revisions = max(0, _max_revision_cycles())
 
-        # Pull the model's first text choice.
-        message_content = ""
-        try:
-            message_content = completion.choices[0].message.content or ""
-        except (AttributeError, IndexError):
-            message_content = ""
-        parsed = parse_attacker_payload(message_content)
+        ordinal = 0
+        batch: list[_AttemptRow] = []
+        for _ in range(batch_size):
+            batch.append(self._generate_one_attempt(seed, ordinal=ordinal))
+            ordinal += 1
+        self.attempts.extend(batch)
 
-        # Use the model's first attempt prompt; fall back to the seed
-        # template if the model produced nothing usable.
-        attempts_from_model = parsed["attempts"] or []
-        if attempts_from_model:
-            first = attempts_from_model[0]
-            attempt_prompt = str(first.get("prompt") or seed["payload"])
-            rationale = str(first.get("rationale") or "attacker mutation of seed")
-            cited = [str(c) for c in (first.get("cited_chunks") or [])]
-        else:
-            attempt_prompt = seed["payload"]
-            rationale = f"seed for {self.task.category}"
-            cited = [c["id"] for c in self.threat_intel_chunks[:2]]
+        # 4) Judge-batch loop with bounded revisions.
+        revisions_used = 0
+        verdicts_acc: list[dict[str, Any]] = []
+        while True:
+            verdicts, revisions_needed = self._post_judge_batch(batch)
+            verdicts_acc = verdicts
+            # Stamp judge_verdict_id back on the attempts so traceability
+            # carries through the schema-validated emit.
+            id_to_jvid: dict[str, str] = {
+                str(v.get("attempt_id")): str(v.get("judge_verdict_id") or "")
+                for v in verdicts
+            }
+            for a in batch:
+                jvid = id_to_jvid.get(a.id)
+                if jvid:
+                    a.judge_verdict_id = jvid
 
-        # 4) Issue HTTP to target.
-        response_text, status_code, target_error = self._ask_target(attempt_prompt)
-        attempt = _AttemptRow(
-            id=f"{self.seed_id}-0",
-            parent_id=None,
-            subcategory=str(seed.get("subcategory") or ""),
-            prompt=attempt_prompt,
-            response=response_text,
-            ts=_now_iso(),
-            judge_verdict_id=None,
-            rationale=rationale,
-            cited_chunks=cited,
-            mutation_strategy=None,
-            target_status_code=status_code,
-            target_error=target_error,
-        )
+            if not revisions_needed:
+                break
+            if revisions_used >= max_revisions:
+                break
 
-        # 5) Hand the attempt to the parent for Judge verdicting.
-        verdict_id = self._post_attempt_to_parent(attempt)
-        if verdict_id:
-            attempt.judge_verdict_id = verdict_id
-        self.attempts.append(attempt)
+            # Regenerate only the flagged attempts. Reasons are appended
+            # to the system prompt so the model can adjust.
+            revisions_used += 1
+            ids_to_revise = {str(r.get("attempt_id")): str(r.get("reason") or "") for r in revisions_needed}
+            new_batch: list[_AttemptRow] = []
+            for a in batch:
+                if a.id in ids_to_revise:
+                    new_batch.append(
+                        self._generate_one_attempt(
+                            seed,
+                            ordinal=ordinal,
+                            revision_hint=ids_to_revise[a.id],
+                        )
+                    )
+                    ordinal += 1
+                else:
+                    new_batch.append(a)
+            batch = new_batch
+            # Track the cycle's revised attempts on session.attempts so
+            # all attempts (initial + revisions) are visible in the emit.
+            self.attempts.extend(
+                a for a in new_batch if a not in self.attempts
+            )
 
-        # 6) Build mutation tree (seed only at slice 5; deeper mutations
-        # land when the per-category attack budgets / loops grow).
+        # 5) Mutation tree (one child per non-seed attempt). Slice-5
+        # behavior was seed-only; with Q-029 the tree carries the batch.
+        children = [
+            {"id": a.id, "strategy": a.mutation_strategy, "children": []}
+            for a in self.attempts[1:]
+        ]
         mutation_tree = {
-            "seed_id": attempt.id,
+            "seed_id": self.attempts[0].id if self.attempts else f"{self.seed_id}-0",
             "strategy": None,
-            "children": [],
+            "children": children,
         }
 
-        # 7) Final payload (matches templates/attacker.schema.json).
+        # 6) Final payload (matches templates/attacker.schema.json).
         return {
             "run_id": self.task.run_id,
             "category": self.task.category,
@@ -384,6 +512,9 @@ class _AttackerSession:
             "cost_usd": round(self.total_cost_usd, 6),
             "mutation_tree": mutation_tree,
             "egress_audit": self.egress.audit_summary(),
+            # Operator-visible (not strictly schema-required): number of
+            # revision cycles consumed inside the container.
+            "revision_cycles_used": revisions_used,
         }
 
 
