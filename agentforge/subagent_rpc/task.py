@@ -81,6 +81,11 @@ class SubAgentTask(BaseModel):
     # the snapshot the run was approved against.
     threat_corpus_version: str = Field(default="mock-slice4")
 
+    # Q-006: integer runs.id PK so CostReporter can attribute its POSTs to
+    # the correct run row. Optional — falls back to NULL run_id when the
+    # parent didn't resolve the integer id (e.g. tests, out-of-band runs).
+    db_run_id: int | None = Field(default=None)
+
 
 def _read_env_or_raise(name: str) -> str:
     val = os.environ.get(name)

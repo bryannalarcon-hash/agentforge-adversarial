@@ -83,6 +83,9 @@ class ContainerTask:
             "operator_email": self.operator_email,
             "threat_corpus_version": self.threat_corpus_version,
             "extras": self.extras,
+            # Q-006: thread db_run_id (integer PK) into the subprocess so
+            # CostReporter can attribute its cost POSTs to the correct run row.
+            "db_run_id": self.db_run_id,
         }
         env: dict[str, str] = {
             "SUBAGENT_TASK_JSON": json.dumps(task_json, sort_keys=True),
