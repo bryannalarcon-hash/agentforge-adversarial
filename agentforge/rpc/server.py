@@ -558,15 +558,17 @@ def build_app() -> FastAPI:
             raise HTTPException(status_code=404, detail=f"unknown_report_id={report_id}")
 
         def _read(p: str) -> str:
-            try:
-                # md_path is stored as a path string; may be absolute or
-                # relative to runtime_data_dir.
-                pp = Path(p)
-                if not pp.is_absolute():
-                    pp = Path(settings.runtime_data_dir or "data") / p
-                return pp.read_text(encoding="utf-8")
-            except Exception:
-                return ""
+            """Resolve a stored artifact path. The Documentor stores paths as
+            either CWD-relative ('data/run-reports/.../file.md') OR
+            runtime_data_dir-relative ('run-reports/.../file.md'). Try
+            as-is first, then under runtime_data_dir."""
+            for candidate in (Path(p), Path(settings.runtime_data_dir or "data") / p):
+                try:
+                    if candidate.is_file():
+                        return candidate.read_text(encoding="utf-8")
+                except Exception:
+                    continue
+            return ""
 
         return JSONResponse({
             "report_id": row.report_id,
