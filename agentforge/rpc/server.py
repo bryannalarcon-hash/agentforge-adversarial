@@ -1764,13 +1764,14 @@ def build_app() -> FastAPI:
                         f"(scope: {scope_str}, hands_off={bool(payload.hands_off)})"
                     ),
                 )
+                _n = len(payload.scope)
+                _word = "categories" if _n != 1 else "category"
                 msgs_repo.append(
                     conversation_id=int(conversation_id),
                     role="assistant",
                     content=(
                         f"Acknowledged. Starting investigation **{run_id}** "
-                        f"against `{payload.target_url}` for {len(payload.scope)} "
-                        f"category{'ies' if len(payload.scope) != 1 else 'y'}: "
+                        f"against `{payload.target_url}` for {_n} {_word}: "
                         f"{scope_str}. Recon dispatching now — watch the "
                         f"live-events pane for progress."
                     ),
