@@ -99,7 +99,11 @@ export default function ConversationView({
   }
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+    <div
+      className="grid grid-cols-1 gap-6 lg:grid-cols-3"
+      data-testid="conversation-view"
+      data-run-id={activeRunId ?? priorRunId ?? ""}
+    >
       <section className="lg:col-span-2 flex flex-col rounded border border-gray-200 dark:border-gray-800 bg-white dark:bg-black">
         <header className="border-b border-gray-200 dark:border-gray-800 px-4 py-2 text-sm font-semibold">
           Conversation #{conversationId}

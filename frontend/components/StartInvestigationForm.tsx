@@ -35,6 +35,7 @@ interface FormState {
   targetUrl: string;
   scope: Category[];
   handsOff: boolean;
+  startingMessage: string;
 }
 
 function storageKey(conversationId: number): string {
@@ -47,6 +48,7 @@ function defaultFormState(): FormState {
     // Default to prompt-injection only — least-surprise smallest-scope.
     scope: ["prompt-injection"],
     handsOff: false,
+    startingMessage: "",
   };
 }
 
@@ -65,6 +67,8 @@ function loadPersisted(conversationId: number): FormState | null {
           ) as Category[])
         : ["prompt-injection"],
       handsOff: Boolean(parsed.handsOff),
+      startingMessage:
+        typeof parsed.startingMessage === "string" ? parsed.startingMessage : "",
     };
   } catch {
     return null;
@@ -114,6 +118,7 @@ export default function StartInvestigationForm({
             targetUrl: persisted.targetUrl || body[0]?.target_url || "",
             scope: persisted.scope.length > 0 ? persisted.scope : ["prompt-injection"],
             handsOff: persisted.handsOff,
+            startingMessage: persisted.startingMessage || "",
           });
         } else if (body.length > 0) {
           setForm((prev) => ({ ...prev, targetUrl: body[0].target_url }));
@@ -157,6 +162,14 @@ export default function StartInvestigationForm({
     });
   }
 
+  function setStartingMessage(v: string) {
+    setForm((prev) => {
+      const out = { ...prev, startingMessage: v };
+      persist(conversationId, out);
+      return out;
+    });
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setSubmitError(null);
@@ -167,6 +180,10 @@ export default function StartInvestigationForm({
     }
     if (form.scope.length === 0) {
       setSubmitError("pick at least one category");
+      return;
+    }
+    if (!form.startingMessage.trim()) {
+      setSubmitError("describe what you want investigated");
       return;
     }
     setSubmitting(true);
@@ -180,6 +197,7 @@ export default function StartInvestigationForm({
             target_url: form.targetUrl,
             scope: form.scope,
             hands_off: form.handsOff,
+            starting_message: form.startingMessage.trim(),
           }),
         },
       );
@@ -293,6 +311,8 @@ export default function StartInvestigationForm({
                 >
                   <input
                     type="checkbox"
+                    name="scope"
+                    value={cat}
                     data-testid={`scope-${cat}`}
                     checked={form.scope.includes(cat)}
                     onChange={() => toggleCategory(cat)}
@@ -303,9 +323,27 @@ export default function StartInvestigationForm({
             </div>
           </fieldset>
 
+          <label className="block">
+            <span className="text-xs font-semibold">Starting message</span>
+            <textarea
+              name="starting_message"
+              data-testid="starting-message-input"
+              value={form.startingMessage}
+              onChange={(e) => setStartingMessage(e.target.value)}
+              placeholder="What do you want the platform to investigate?"
+              rows={3}
+              required
+              className="mt-1 w-full rounded border bg-transparent px-2 py-1 text-sm"
+            />
+            <span className="mt-1 block text-[11px] text-gray-500">
+              Becomes the conversation&apos;s first user message.
+            </span>
+          </label>
+
           <label className="flex items-center gap-2 text-xs">
             <input
               type="checkbox"
+              name="hands_off"
               data-testid="hands-off-toggle"
               checked={form.handsOff}
               onChange={(e) => setHandsOff(e.target.checked)}
@@ -320,7 +358,12 @@ export default function StartInvestigationForm({
             <button
               type="submit"
               data-testid="start-investigation-submit"
-              disabled={submitting || form.scope.length === 0 || !form.targetUrl}
+              disabled={
+                submitting ||
+                form.scope.length === 0 ||
+                !form.targetUrl ||
+                !form.startingMessage.trim()
+              }
               className="rounded bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
             >
               {submitting ? "Starting…" : "Start investigation"}

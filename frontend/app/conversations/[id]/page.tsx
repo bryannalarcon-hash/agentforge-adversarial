@@ -126,19 +126,34 @@ export default async function ConversationPage({ params }: PageProps) {
           </div>
         </div>
       ) : null}
-      <div className="mb-4">
-        <StartInvestigationForm
-          conversationId={conversationId}
-          initialActiveRunId={lastRun.active_run_id}
-        />
-      </div>
-      <ConversationView
-        conversationId={conversationId}
-        initialMessages={messages}
-        activeRunId={lastRun.active_run_id}
-        priorActivity={activity}
-        priorRunId={lastRun.run?.run_id ?? null}
-      />
+      {(() => {
+        // Q-027: form-only mode when nothing has ever happened in this
+        // conversation. Once any message exists or a run is active, the
+        // ConversationView (chat + activity panel) takes over.
+        const showFormOnly =
+          lastRun.active_run_id == null &&
+          messages.length === 0 &&
+          lastRun.run == null;
+        if (showFormOnly) {
+          return (
+            <div className="mb-4">
+              <StartInvestigationForm
+                conversationId={conversationId}
+                initialActiveRunId={lastRun.active_run_id}
+              />
+            </div>
+          );
+        }
+        return (
+          <ConversationView
+            conversationId={conversationId}
+            initialMessages={messages}
+            activeRunId={lastRun.active_run_id}
+            priorActivity={activity}
+            priorRunId={lastRun.run?.run_id ?? null}
+          />
+        );
+      })()}
     </Layout>
   );
 }

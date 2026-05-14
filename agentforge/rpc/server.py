@@ -173,6 +173,10 @@ class StartInvestigationPayload(BaseModel):
     target_url: str
     scope: list[str]
     hands_off: bool = False
+    # Q-027: operator's free-text framing of what to investigate. When
+    # provided, becomes the conversation's first user message in place of
+    # the auto-generated `Investigate <url>` kickoff text.
+    starting_message: str | None = None
 
 
 class AttemptPayload(BaseModel):
@@ -1773,13 +1777,19 @@ def build_app() -> FastAPI:
             msgs_repo = MessagesRepository()
             try:
                 scope_str = ", ".join(payload.scope)
+                # Q-027: prefer the operator's starting_message when given.
+                user_content = (
+                    payload.starting_message.strip()
+                    if payload.starting_message and payload.starting_message.strip()
+                    else (
+                        f"Investigate {payload.target_url} "
+                        f"(scope: {scope_str}, hands_off={bool(payload.hands_off)})"
+                    )
+                )
                 msgs_repo.append(
                     conversation_id=int(conversation_id),
                     role="user",
-                    content=(
-                        f"Investigate {payload.target_url} "
-                        f"(scope: {scope_str}, hands_off={bool(payload.hands_off)})"
-                    ),
+                    content=user_content,
                 )
                 _n = len(payload.scope)
                 _word = "categories" if _n != 1 else "category"
