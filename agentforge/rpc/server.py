@@ -1138,6 +1138,124 @@ def build_app() -> FastAPI:
         )
 
     # ─── Start an investigation ─────────────────────────────────────────
+    @app.post("/api/webhooks/deploy")
+    async def deploy_webhook(request: Request) -> JSONResponse:
+        """Q-019: deploy webhook for the Co-Pilot's release pipeline.
+
+        Validates HMAC-SHA256 against DEPLOY_WEBHOOK_SECRET, idempotently
+        creates a runs row, and returns the run_id for downstream regression
+        tracking. Full Eval-graph integration (skip Recon+Attacker, replay
+        regression cases) is a follow-up; this commit ships the trusted
+        ingestion + idempotent run-creation surface.
+        """
+        import hashlib
+        import hmac
+        import json as _json
+        import os
+
+        secret = os.environ.get("DEPLOY_WEBHOOK_SECRET")
+        if not secret:
+            raise HTTPException(
+                status_code=503, detail="deploy_webhook_secret_not_configured",
+            )
+
+        raw_body = await request.body()
+        try:
+            body_dict = _json.loads(raw_body.decode("utf-8") or "{}")
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"invalid_json: {exc}") from exc
+
+        # Validate signature: header X-Signature should be "sha256=<hex>".
+        sig_header = request.headers.get("X-Signature") or ""
+        if not sig_header.startswith("sha256="):
+            raise HTTPException(status_code=401, detail="missing_signature")
+        provided_hex = sig_header[len("sha256="):]
+        expected_hex = hmac.new(
+            secret.encode("utf-8"), raw_body, hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(provided_hex, expected_hex):
+            raise HTTPException(status_code=401, detail="invalid_signature")
+
+        target_url = body_dict.get("target_url")
+        deploy_event_id = body_dict.get("deploy_event_id") or ""
+        if not target_url or not deploy_event_id:
+            raise HTTPException(
+                status_code=400, detail="missing_target_url_or_deploy_event_id",
+            )
+
+        # Resolve target.
+        tv_repo = TargetVersionsRepository()
+        try:
+            tv_row = tv_repo.get_active(target_url)
+        finally:
+            tv_repo.close()
+        if tv_row is None:
+            raise HTTPException(status_code=400, detail="unknown_target")
+
+        # Idempotency: if a run with this deploy_event_id already exists, return
+        # its run_id. We use a synthetic conversation_id derived from the event
+        # id (keeps deploy-triggered runs separate from interactive conversations).
+        conn = get_connection()
+        try:
+            existing = conn.execute(
+                "SELECT run_id FROM runs WHERE halt_reason = ? ORDER BY id ASC LIMIT 1",
+                (f"deploy_event_id={deploy_event_id}",),
+            ).fetchone()
+            if existing is not None:
+                return JSONResponse(
+                    {"ok": True, "run_id": existing["run_id"], "idempotent": True},
+                    status_code=202,
+                )
+
+            # Create or reuse a synthetic conversation for deploy-triggered runs.
+            conv_row = conn.execute(
+                "SELECT id FROM conversations WHERE title = ? LIMIT 1",
+                ("__deploy_webhook__",),
+            ).fetchone()
+            if conv_row is None:
+                # Need a user for FK; use a system user via UsersRepository
+                # (which knows how to satisfy the scrypt_hash NOT NULL).
+                from agentforge.db.users import UsersRepository as _UR
+                _ur = _UR(conn=conn)
+                user = _ur.get_by_email("system@deploy-webhook.local")
+                if user is None:
+                    created = _ur.create(email="system@deploy-webhook.local")
+                    user_id_int = int(created.user.id)
+                else:
+                    user_id_int = int(user.id)
+                cur = conn.execute(
+                    "INSERT INTO conversations (user_id, title) VALUES (?, ?)",
+                    (user_id_int, "__deploy_webhook__"),
+                )
+                conv_id_int = cur.lastrowid
+            else:
+                conv_id_int = int(conv_row["id"])
+
+            # Mint a deterministic RUN id and insert the row, stamping the
+            # deploy_event_id into halt_reason as the idempotency key (we
+            # don't have a dedicated column yet — see follow-up).
+            from datetime import datetime, timezone
+            today = datetime.now(tz=timezone.utc)
+            yyyymmdd = today.strftime("%Y%m%d")
+            count_row = conn.execute(
+                "SELECT COUNT(*) AS n FROM runs WHERE run_id LIKE ?",
+                (f"RUN-{yyyymmdd}-%",),
+            ).fetchone()
+            seq = int(count_row["n"]) + 1
+            run_id = f"RUN-{yyyymmdd}-{seq:04d}"
+            conn.execute(
+                "INSERT INTO runs (run_id, conversation_id, target_version_id, status, halt_reason) "
+                "VALUES (?, ?, ?, 'pending', ?)",
+                (run_id, conv_id_int, tv_row.id, f"deploy_event_id={deploy_event_id}"),
+            )
+        finally:
+            conn.close()
+
+        return JSONResponse(
+            {"ok": True, "run_id": run_id, "idempotent": False},
+            status_code=202,
+        )
+
     @app.post("/api/internal/calibration-run")
     async def calibration_run() -> JSONResponse:
         """Run the Judge calibration set + persist the result. Q-017.
