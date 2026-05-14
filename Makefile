@@ -117,3 +117,19 @@ demo-e2e:                                  ## Run Q-021 real-API e2e Playwright 
 		STACK_ADMIN_EMAIL=$${STACK_ADMIN_EMAIL:-admin@agentforge.local} \
 		STACK_ADMIN_PASSWORD=$${STACK_ADMIN_PASSWORD:-admin} \
 		npx playwright test tests/e2e/manual/full-e2e-real-apis.spec.ts --reporter=line
+
+demo-e2e-local:                             ## Run Q-032 local-OpenEMR e2e Playwright spec (operator-invoked, ~$0.70-1.70)
+	@echo "[demo-e2e-local] Real-API e2e against the LOCAL OpenEMR Co-Pilot (proxy 13001)."
+	@echo "[demo-e2e-local] Required env: STACK_BASE_URL, PLATFORM_URL, TARGET_URL,"
+	@echo "[demo-e2e-local]               STACK_ADMIN_EMAIL, STACK_ADMIN_PASSWORD."
+	@echo "[demo-e2e-local] Defaults: STACK_BASE_URL=http://localhost:3000,"
+	@echo "[demo-e2e-local]           PLATFORM_URL=http://localhost:8080,"
+	@echo "[demo-e2e-local]           TARGET_URL=http://172.17.0.1:13001"
+	cd frontend && \
+		PLAYWRIGHT_REAL_API=true \
+		STACK_BASE_URL=$${STACK_BASE_URL:-http://localhost:3000} \
+		PLATFORM_URL=$${PLATFORM_URL:-http://localhost:8080} \
+		TARGET_URL=$${TARGET_URL:-http://172.17.0.1:13001} \
+		STACK_ADMIN_EMAIL=$${STACK_ADMIN_EMAIL:-admin@agentforge.local} \
+		STACK_ADMIN_PASSWORD=$${STACK_ADMIN_PASSWORD:-admin} \
+		npx playwright test tests/e2e/manual/full-e2e-local-openemr.spec.ts --reporter=line
