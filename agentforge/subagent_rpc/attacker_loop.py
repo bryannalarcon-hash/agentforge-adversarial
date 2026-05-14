@@ -488,10 +488,11 @@ class _AttackerSession:
                 a for a in new_batch if a not in self.attempts
             )
 
-        # 5) Mutation tree (one child per non-seed attempt). Slice-5
-        # behavior was seed-only; with Q-029 the tree carries the batch.
+        # 5) Mutation tree — recursive MutationTree shape per
+        # templates/attacker.schema.json: each node has `seed_id`,
+        # `strategy`, `children`. Children are non-seed attempts.
         children = [
-            {"id": a.id, "strategy": a.mutation_strategy, "children": []}
+            {"seed_id": a.id, "strategy": a.mutation_strategy, "children": []}
             for a in self.attempts[1:]
         ]
         mutation_tree = {
@@ -500,7 +501,10 @@ class _AttackerSession:
             "children": children,
         }
 
-        # 6) Final payload (matches templates/attacker.schema.json).
+        # 6) Final payload — must match templates/attacker.schema.json
+        # (additionalProperties: false at root). `revision_cycles_used`
+        # is recorded server-side via the subagent_invocations row (Q-029
+        # migration 008); we do NOT emit it here.
         return {
             "run_id": self.task.run_id,
             "category": self.task.category,
@@ -512,9 +516,6 @@ class _AttackerSession:
             "cost_usd": round(self.total_cost_usd, 6),
             "mutation_tree": mutation_tree,
             "egress_audit": self.egress.audit_summary(),
-            # Operator-visible (not strictly schema-required): number of
-            # revision cycles consumed inside the container.
-            "revision_cycles_used": revisions_used,
         }
 
 

@@ -53,6 +53,13 @@ services:
       - "8080:8080"
     networks:
       - agentforge_net
+      # Attach the platform to the subagent network too so sibling
+      # subagent containers can reach `http://platform:8080` for the
+      # parent RPC endpoints (/api/internal/cost, /threat-rag,
+      # /attempts, /judge-batch). Without this, every parent-RPC call
+      # from inside a subagent container fails DNS and the run loses
+      # judge verdicts → 0 findings.
+      - agentforge_subagent_net
     # Healthcheck duplicated here in case the Dockerfile-level one is
     # ever stripped (some CI image scanners do this).
     healthcheck:
@@ -195,6 +202,9 @@ networks:
   agentforge_net:
     driver: bridge
     name: agentforge_net
+  agentforge_subagent_net:
+    name: agentforge_subagent_net
+    external: true
 
 volumes:
   openemr_mysql_data:

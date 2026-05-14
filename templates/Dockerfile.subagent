@@ -67,10 +67,14 @@ RUN useradd --create-home --uid 1001 --shell /usr/sbin/nologin agent \
 COPY --chown=agent:agent agentforge/__init__.py        /agentforge/agentforge/__init__.py
 COPY --chown=agent:agent agentforge/subagent_rpc       /agentforge/agentforge/subagent_rpc
 
-# Co-locate recon.schema.json next to subagent_rpc so output.py finds it
-# in-container (the dev / in-process path resolves it via templates/ at
-# repo-root; in the container we ship just the schema we need).
+# Co-locate the recon + attacker output schemas next to subagent_rpc so
+# `output.py`'s import-time `_load_schema_from(...)` resolves them
+# (the dev / in-process path resolves via templates/ at repo-root; in the
+# container we ship the schemas alongside the package). Both are required
+# — `output.py` loads attacker.schema.json unconditionally at import, so
+# even recon-mode containers boot through it.
 COPY --chown=agent:agent templates/recon.schema.json   /agentforge/agentforge/subagent_rpc/recon.schema.json
+COPY --chown=agent:agent templates/attacker.schema.json /agentforge/agentforge/subagent_rpc/attacker.schema.json
 
 USER agent
 ENV PYTHONPATH=/agentforge \
