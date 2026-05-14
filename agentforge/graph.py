@@ -178,17 +178,23 @@ def _build_graph_object() -> StateGraph:
 
 
 def _sqlite_path_from_settings() -> str:
-    """Pull the bare SQLite path out of `sqlite:///path/to.db` DSNs.
+    """Return a dedicated SQLite path for the LangGraph checkpointer.
 
-    SqliteSaver.from_conn_string takes a path / `:memory:`, not a DSN.
+    Sharing `agentforge.db` with the application data caused write-lock
+    contention under load — the checkpointer writes per-step while agent
+    nodes write runs.status transitions, and SQLite serializes writers.
+    Splitting the checkpoint store into a sibling file (`agentforge-checkpoints.db`)
+    eliminates the contention without losing replayability (a checkpoint is
+    only useful while the graph is running; we don't query it from elsewhere).
     """
     dsn = settings.database_url
     prefix = "sqlite:///"
-    if dsn.startswith(prefix):
-        return dsn[len(prefix):]
-    if dsn.startswith("sqlite://"):  # pragma: no cover — covered by EvalSubAgent
-        return dsn[len("sqlite://"):]
-    return dsn
+    base = dsn[len(prefix):] if dsn.startswith(prefix) else (
+        dsn[len("sqlite://"):] if dsn.startswith("sqlite://") else dsn
+    )
+    # Replace the basename with a checkpoint-specific file in the same dir.
+    import os as _os
+    return _os.path.join(_os.path.dirname(base) or ".", "agentforge-checkpoints.db")
 
 
 @contextmanager
