@@ -179,7 +179,22 @@ def dispatch_container_subprocess(task: ContainerTask) -> ContainerResult:
 
     try:
         if backend == "docker":
-            result = _run_docker(task)
+            # Q-033: if the per-category image isn't on disk, degrade to
+            # in-process for THIS dispatch rather than failing the run.
+            # Operators get a `docker images` warning at platform boot via
+            # `verify_subagent_images_or_warn`; this is the per-call safety.
+            image = _docker_image_tag(task)
+            if not _docker_image_present(image):
+                import logging as _log
+                _log.getLogger(__name__).warning(
+                    "[dispatch] image %r missing; falling back to in-process "
+                    "for category=%s mode=%s",
+                    image, task.category, task.mode,
+                )
+                result = _run_in_process(task)
+                backend = "in-process"
+            else:
+                result = _run_docker(task)
         elif backend == "in-process":
             result = _run_in_process(task)
         else:  # pragma: no cover — covered by EvalSubAgent (settings literal)
@@ -365,6 +380,20 @@ def verify_subagent_images_or_warn() -> list[str]:
             missing,
         )
     return missing
+
+
+def _docker_image_present(image: str) -> bool:
+    """Q-033: check whether a per-category subagent image is built on
+    the host's Docker daemon. Used by the dispatch entry to degrade to
+    in-process when the image is missing rather than failing the run."""
+    try:
+        res = subprocess.run(
+            ["docker", "image", "inspect", image],
+            capture_output=True, text=True, timeout=15, check=False,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
 
 
 def _docker_image_tag(task: ContainerTask) -> str:

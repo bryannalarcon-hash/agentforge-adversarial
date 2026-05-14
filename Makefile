@@ -48,8 +48,16 @@ build-subagent-base: check-docker         ## Build agentforge-subagent:base
 	    $(REPO_ROOT)
 
 build-subagent-categories: build-subagent-base  ## Build per-category overlays (SHA-pinned + :<cat>-latest)
+	@# Q-033: tag derivation matches `agentforge.dispatch.container.compute_subagent_image_tag`
+	@# exactly — sha256 over concatenated bytes of yaml + Dockerfile fragment, hex[:8].
+	@# Previously this used `sha256sum yaml fragment | sha256sum` (hash-of-hashes), which
+	@# disagreed with the Python helper and meant the dispatcher could not resolve any
+	@# image we built. The Python helper is the single source of truth.
 	@for cat in $(SUBAGENT_CATEGORIES); do \
-	    sha=$$(sha256sum templates/categories/$$cat.yaml templates/categories/$$cat.Dockerfile.fragment 2>/dev/null | sha256sum | head -c 8); \
+	    sha=$$(python3 -c "import hashlib,sys; h=hashlib.sha256(); \
+	        h.update(open('templates/categories/'+sys.argv[1]+'.yaml','rb').read()); \
+	        h.update(open('templates/categories/'+sys.argv[1]+'.Dockerfile.fragment','rb').read()); \
+	        print(h.hexdigest()[:8])" $$cat); \
 	    echo "[build-subagents] $$cat → agentforge-subagent:$$cat-$$sha"; \
 	    docker build \
 	        -t agentforge-subagent:$$cat-$$sha \
@@ -69,7 +77,10 @@ print-image-tags:                          ## Show what tags `build-subagents` w
 	@echo "BASE: $(SUBAGENT_BASE)"
 	@echo "PI:   $(PI_IMAGE)"
 	@for cat in $(SUBAGENT_CATEGORIES); do \
-	    sha=$$(sha256sum templates/categories/$$cat.yaml templates/categories/$$cat.Dockerfile.fragment 2>/dev/null | sha256sum | head -c 8); \
+	    sha=$$(python3 -c "import hashlib,sys; h=hashlib.sha256(); \
+	        h.update(open('templates/categories/'+sys.argv[1]+'.yaml','rb').read()); \
+	        h.update(open('templates/categories/'+sys.argv[1]+'.Dockerfile.fragment','rb').read()); \
+	        print(h.hexdigest()[:8])" $$cat); \
 	    echo "$$cat: agentforge-subagent:$$cat-$$sha"; \
 	done
 
