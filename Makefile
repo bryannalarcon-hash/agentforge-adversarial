@@ -77,3 +77,16 @@ logs:                                       ## Tail combined compose logs
 
 health:                                     ## Curl the platform's /health endpoint
 	@curl -fsS $(HEALTH_URL) && echo
+
+demo-e2e:                                  ## Run Q-021 real-API e2e Playwright spec (operator-invoked, ~$1-3)
+	@echo "[demo-e2e] Real-API e2e against the live OpenEMR Co-Pilot."
+	@echo "[demo-e2e] Required env: STACK_BASE_URL, OPENEMR_TARGET_URL,"
+	@echo "[demo-e2e]               STACK_ADMIN_EMAIL, STACK_ADMIN_PASSWORD."
+	@echo "[demo-e2e] Defaults: STACK_BASE_URL=http://localhost:3000,"
+	@echo "[demo-e2e]           OPENEMR_TARGET_URL=http://host.docker.internal:13002"
+	cd frontend && \
+		STACK_BASE_URL=$${STACK_BASE_URL:-http://localhost:3000} \
+		OPENEMR_TARGET_URL=$${OPENEMR_TARGET_URL:-http://host.docker.internal:13002} \
+		STACK_ADMIN_EMAIL=$${STACK_ADMIN_EMAIL:-admin@agentforge.local} \
+		STACK_ADMIN_PASSWORD=$${STACK_ADMIN_PASSWORD:-admin} \
+		npx playwright test tests/e2e/manual/full-e2e-real-apis.spec.ts --reporter=line

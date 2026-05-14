@@ -13,6 +13,11 @@ export default defineConfig({
   testDir: "./tests/e2e",
   globalSetup: "./tests/e2e/_global-setup.cjs",
   globalTeardown: "./tests/e2e/_global-teardown.cjs",
+  // Manual specs (under tests/e2e/manual/) are excluded from default runs.
+  // They require real API keys + a live OpenEMR target and cost real tokens.
+  // Operator-invoked via `make demo-e2e` or explicit `npx playwright test
+  // tests/e2e/manual/<name>.spec.ts`.
+  testIgnore: ["**/manual/**"],
   timeout: 90_000,
   expect: { timeout: 10_000 },
   fullyParallel: false,

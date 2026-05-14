@@ -1138,6 +1138,75 @@ def build_app() -> FastAPI:
         )
 
     # ─── Start an investigation ─────────────────────────────────────────
+    @app.get("/api/internal/debug/run/{run_id}")
+    async def debug_run(run_id: str) -> JSONResponse:
+        """Q-021: flat snapshot of a run for the e2e Playwright spec.
+
+        Returns:
+            {run_id, status, halt_reason, created_at, updated_at,
+             cost_total_usd, finding_count, verification_failed_count}
+
+        404 when the run doesn't exist.
+        """
+        from agentforge.db.cost_ledger import LedgerRepository
+        from agentforge.db.runs import RunsRepository
+
+        rr = RunsRepository()
+        try:
+            row = rr.get(run_id)
+        finally:
+            rr.close()
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"unknown_run_id={run_id}")
+
+        cost = 0.0
+        finding_count = 0
+        verification_failed_count = 0
+        try:
+            lr = LedgerRepository()
+            try:
+                cost = float(lr.sum_for_run(row.id))
+            finally:
+                lr.close()
+        except Exception:
+            pass
+
+        try:
+            conn = get_connection()
+            try:
+                fcount = conn.execute(
+                    "SELECT COUNT(*) AS n FROM findings WHERE run_id = ?",
+                    (row.id,),
+                ).fetchone()
+                if fcount is not None:
+                    finding_count = int(fcount["n"])
+                vcount = conn.execute(
+                    "SELECT COUNT(*) AS n FROM verification_results "
+                    "WHERE finding_id IN (SELECT id FROM findings WHERE run_id = ?) "
+                    "AND passed = 0",
+                    (row.id,),
+                ).fetchone()
+                if vcount is not None:
+                    verification_failed_count = int(vcount["n"])
+            finally:
+                conn.close()
+        except Exception:
+            pass
+
+        return JSONResponse({
+            "run_id": row.run_id,
+            "status": row.status,
+            "halt_reason": row.halt_reason,
+            "interrupted_at": getattr(row, "interrupted_at", None),
+            "approved_at": row.approved_at,
+            "halted_at": row.halted_at,
+            "created_at": row.created_at,
+            "updated_at": row.updated_at,
+            "cost_total_usd": round(cost, 6),
+            "finding_count": finding_count,
+            "verification_failed_count": verification_failed_count,
+        })
+
     @app.post("/api/webhooks/deploy")
     async def deploy_webhook(request: Request) -> JSONResponse:
         """Q-019: deploy webhook for the Co-Pilot's release pipeline.
