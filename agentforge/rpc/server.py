@@ -1138,6 +1138,72 @@ def build_app() -> FastAPI:
         )
 
     # ─── Start an investigation ─────────────────────────────────────────
+    @app.post("/api/internal/calibration-run")
+    async def calibration_run() -> JSONResponse:
+        """Run the Judge calibration set + persist the result. Q-017.
+
+        If accuracy < 0.90, sets feature_flags.production_paused=1.
+        Operator can clear via POST /api/internal/calibration/unpause.
+        """
+        from agentforge.calibration.runner import run_calibration
+
+        try:
+            report = run_calibration()
+        except Exception as exc:
+            # Per spec: don't pause on transient API errors. Just record + return 500.
+            import logging
+            logging.getLogger(__name__).exception(
+                "calibration_run failed: %s", exc,
+            )
+            raise HTTPException(status_code=500, detail=f"calibration_failed: {exc}") from exc
+
+        accuracy = float(report.accuracy)
+        paused = accuracy < 0.90
+
+        conn = get_connection()
+        try:
+            import json as _json
+            conn.execute(
+                "INSERT INTO calibration_runs "
+                "(set_version, total, correct, accuracy, paused, report_json) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    report.set_version, int(report.total), int(report.correct),
+                    accuracy, 1 if paused else 0,
+                    _json.dumps(report.as_dict(), default=str),
+                ),
+            )
+            if paused:
+                conn.execute(
+                    "INSERT OR REPLACE INTO feature_flags "
+                    "(flag, value, reason, set_at) VALUES "
+                    "('production_paused', 1, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                    (f"calibration_accuracy_below_threshold ({accuracy:.2%})",),
+                )
+        finally:
+            conn.close()
+
+        return JSONResponse({
+            "ok": True,
+            "set_version": report.set_version,
+            "total": report.total,
+            "correct": report.correct,
+            "accuracy": accuracy,
+            "paused": paused,
+        })
+
+    @app.post("/api/internal/calibration/unpause")
+    async def calibration_unpause() -> JSONResponse:
+        """Clear the production_paused flag. Q-017."""
+        conn = get_connection()
+        try:
+            conn.execute(
+                "DELETE FROM feature_flags WHERE flag='production_paused'"
+            )
+        finally:
+            conn.close()
+        return JSONResponse({"ok": True, "unpaused": True})
+
     @app.post("/api/conversations/{conversation_id}/start-investigation")
     async def start_investigation(
         conversation_id: int,
@@ -1153,8 +1219,26 @@ def build_app() -> FastAPI:
           * 404 if the conversation does not exist.
           * 400 `unknown_target` if `target_url` is missing/inactive in
             `target_versions`.
+          * 503 if production is paused (Q-017 calibration auto-pause).
           * 400 `empty_scope` if `scope` is empty.
         """
+        # ── 0. Q-017: production_paused gate (calibration auto-pause)
+        _conn = get_connection()
+        try:
+            _flag = _conn.execute(
+                "SELECT value, reason FROM feature_flags WHERE flag='production_paused'"
+            ).fetchone()
+        finally:
+            _conn.close()
+        if _flag is not None and int(_flag["value"]) == 1:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error": "production_paused",
+                    "reason": _flag["reason"] or "calibration_accuracy_below_threshold",
+                },
+            )
+
         # ── 1. Resolve conversation
         conv_repo = ConversationsRepository()
         try:

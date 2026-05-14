@@ -13,3 +13,8 @@
 # Override the schedule with the CRON_SCHEDULE env var if needed (you'll
 # want to rebuild the image after changing).
 0 3 * * 0 /usr/local/bin/refresh-threat-corpus >> /var/log/cron.log 2>&1
+
+# Q-017: Judge calibration weekly run — Sunday 05:00 UTC (2h after corpus refresh).
+# Calls the internal calibration endpoint; if accuracy < 0.90 the platform
+# auto-pauses production until an operator hits /api/internal/calibration/unpause.
+0 5 * * 0 curl -fsS -X POST http://platform:8080/api/internal/calibration-run >> /var/log/cron.log 2>&1
