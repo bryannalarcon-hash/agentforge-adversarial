@@ -124,6 +124,7 @@ def _resolve_current_cost(state: PlatformState, run_id: str) -> float:
 
 async def orchestrator_node(state: PlatformState) -> Command:
     """Pick next-target category and route to the matching downstream node."""
+    from agentforge.clients.langfuse_client import agent_span
     from agentforge.db.runs import InvalidTransition, RunsRepository
 
     run_id: str = state.get("run_id") or "RUN-00000000-0000"
@@ -139,6 +140,34 @@ async def orchestrator_node(state: PlatformState) -> Command:
             pass
         finally:
             r.close()
+
+    # Q-014: emit a Langfuse span for this node's execution. No-op when run_id
+    # isn't set (chat-only Supervisor turns).
+    _span_cm = agent_span(
+        agent_name="orchestrator",
+        run_id=state.get("run_id"),
+        status_in=status,
+    )
+    _span = _span_cm.__enter__()
+    try:
+        return await _orchestrator_pick(state, run_id, status, scope, coverage, _db_transition)
+    finally:
+        try:
+            _span_cm.__exit__(None, None, None)
+        except Exception:
+            pass
+
+
+async def _orchestrator_pick(
+    state: PlatformState,
+    run_id: str,
+    status: str,
+    scope: list[str],
+    coverage: dict[str, int],
+    _db_transition: Any,
+) -> Command:
+    """Inner body of orchestrator_node — extracted so the span wrap is
+    a single try/finally around all return paths."""
 
     # Lifecycle branches first — they short-circuit category selection.
     if status == "documenting":
