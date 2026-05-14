@@ -28,7 +28,19 @@ _TEST_SECRET = "test-deploy-webhook-secret-for-q019"
 
 @pytest.fixture
 def client(migrated_db_conn, monkeypatch):
+    # Q-008: webhook now reads settings.deploy_webhook_secret (Pydantic field).
+    # Reload settings + propagate to all loaded modules so the env override sticks.
     monkeypatch.setenv("DEPLOY_WEBHOOK_SECRET", _TEST_SECRET)
+    import agentforge.config as cfg_mod
+    import sys
+    cfg_mod.get_settings.cache_clear()
+    cfg_mod.settings = cfg_mod.get_settings()
+    for mod_name, mod in list(sys.modules.items()):
+        if mod_name.startswith("agentforge") and hasattr(mod, "settings"):
+            try:
+                setattr(mod, "settings", cfg_mod.settings)
+            except Exception:
+                pass
     app = build_app()
     with TestClient(app, raise_server_exceptions=False) as c:
         yield c
