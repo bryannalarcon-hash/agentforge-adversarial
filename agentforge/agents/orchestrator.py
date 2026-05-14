@@ -29,11 +29,13 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 import yaml
 from langgraph.graph import END
-from langgraph.types import Command
+from langgraph.types import Command, interrupt
 
+from agentforge.config import settings
 from agentforge.state import PlatformState
 
 NODE_NAME = "orchestrator"
@@ -93,6 +95,33 @@ def _next_uncovered(scope: list[str], coverage: dict[str, int]) -> str | None:
     return _prioritize_next(scope, coverage)
 
 
+def _resolve_current_cost(state: PlatformState, run_id: str) -> float:
+    """Get the run's current cost. Uses test override if set, else queries the
+    cost ledger via LedgerRepository.sum_for_run().
+    """
+    test_override = state.get("_test_current_cost_usd")
+    if test_override is not None:
+        return float(test_override)
+    try:
+        from agentforge.db.cost_ledger import LedgerRepository
+        from agentforge.db.runs import RunsRepository
+        rr = RunsRepository()
+        try:
+            row = rr.get(run_id)
+            if row is None:
+                return 0.0
+            run_int_id = row.id
+        finally:
+            rr.close()
+        lr = LedgerRepository()
+        try:
+            return float(lr.sum_for_run(run_int_id))
+        finally:
+            lr.close()
+    except Exception:
+        return 0.0
+
+
 async def orchestrator_node(state: PlatformState) -> Command:
     """Pick next-target category and route to the matching downstream node."""
     from agentforge.db.runs import InvalidTransition, RunsRepository
@@ -121,6 +150,37 @@ async def orchestrator_node(state: PlatformState) -> Command:
         # Recon node itself emits the surface map and routes to documentor
         # in recon-draft mode.
         return Command(goto="recon", update={})
+
+    # ── Cost-drift watcher (ARCHITECTURE §1.2). Fires before next-target pick
+    # when status='investigating' and hands_off=False. Compares the run's
+    # current cost-ledger SUM against the approved estimate; if the ratio
+    # exceeds settings.cost_drift_threshold_ratio, fires interrupt(gate='cost-drift').
+    if status == "investigating" and not state.get("hands_off"):
+        approved_estimate = float(state.get("approved_recon_estimate_mid_usd") or 0.0)
+        if approved_estimate > 0:
+            current_cost = _resolve_current_cost(state, run_id)
+            ratio = current_cost / approved_estimate if approved_estimate else 0.0
+            if ratio > float(settings.cost_drift_threshold_ratio):
+                gate_payload = {
+                    "gate": "cost-drift",
+                    "current_cost_usd": round(current_cost, 6),
+                    "approved_estimate_usd": round(approved_estimate, 6),
+                    "ratio": round(ratio, 4),
+                    "threshold": float(settings.cost_drift_threshold_ratio),
+                }
+                decision = interrupt(gate_payload) or {}
+                if not decision.get("proceed", False):
+                    _db_transition("halted")
+                    return Command(
+                        goto="documentor",
+                        update={"status": "halted"},
+                    )
+                # Proceed: bump the ceiling so the gate doesn't immediately re-fire
+                # on the next orchestrator tick. Caller may supply explicit ceiling.
+                new_ceiling = float(
+                    decision.get("new_ceiling") or (current_cost * 2.0)
+                )
+                state["approved_recon_estimate_mid_usd"] = new_ceiling
 
     # Status is "approved" or "investigating": pick a category to attack.
     target = _next_uncovered(scope, coverage)
