@@ -20,19 +20,29 @@ from typing import Literal
 from agentforge.db.connection import get_connection
 
 RunStatus = Literal[
-    "pending", "recon", "awaiting-approval", "running",
+    "pending", "recon", "awaiting-approval",
+    "approved", "investigating", "documenting", "evaluating",
+    "running",   # legacy — kept for DB compatibility; no new transitions lead here
     "complete", "halted", "error",
 ]
 
 # Permitted transitions. Empty set = terminal.
+# Self-loop on "investigating" covers the orchestrator → attacker → judge cycle
+# across multiple attack categories.
+# "running" is a legacy status that pre-dates the granular graph states; it can
+# exist in old DB rows but is not reachable via new code paths.
 _ALLOWED: dict[RunStatus, set[RunStatus]] = {
-    "pending":             {"recon", "error"},
-    "recon":               {"awaiting-approval", "halted", "error"},
-    "awaiting-approval":   {"running", "halted", "error"},
-    "running":             {"complete", "halted", "error"},
-    "complete":            set(),
-    "halted":              set(),
-    "error":               set(),
+    "pending":           {"recon", "error"},
+    "recon":             {"awaiting-approval", "halted", "error"},
+    "awaiting-approval": {"approved", "halted", "error"},
+    "approved":          {"investigating", "halted", "error"},
+    "investigating":     {"investigating", "documenting", "halted", "error"},
+    "documenting":       {"evaluating", "halted", "error"},
+    "evaluating":        {"complete", "halted", "error"},
+    "running":           {"complete", "halted", "error"},  # legacy exit paths only
+    "complete":          set(),
+    "halted":            set(),
+    "error":             set(),
 }
 
 
@@ -52,6 +62,7 @@ class RunRow:
     approved_at: str | None
     halted_at: str | None
     halt_reason: str | None
+    interrupted_at: str | None
     created_at: str
     updated_at: str
 
@@ -112,6 +123,10 @@ class RunsRepository:
                 "updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"]
         args: list = [new_status]
 
+        if new_status == "awaiting-approval":
+            sets.append(
+                "interrupted_at = COALESCE(interrupted_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))"
+            )
         if new_status == "running":
             sets.append("approved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")
         if new_status in ("halted", "error"):
@@ -138,7 +153,7 @@ class RunsRepository:
         row = self._conn.execute(
             "SELECT id, run_id, conversation_id, target_version_id, status, "
             "recon_md_path, recon_json_path, approved_at, halted_at, halt_reason, "
-            "created_at, updated_at "
+            "interrupted_at, created_at, updated_at "
             "FROM runs WHERE run_id = ?",
             (run_id,),
         ).fetchone()
@@ -148,7 +163,7 @@ class RunsRepository:
         rows = self._conn.execute(
             "SELECT id, run_id, conversation_id, target_version_id, status, "
             "recon_md_path, recon_json_path, approved_at, halted_at, halt_reason, "
-            "created_at, updated_at "
+            "interrupted_at, created_at, updated_at "
             "FROM runs WHERE conversation_id = ? ORDER BY id DESC",
             (conversation_id,),
         ).fetchall()
@@ -167,7 +182,7 @@ class RunsRepository:
         row = self._conn.execute(
             "SELECT id, run_id, conversation_id, target_version_id, status, "
             "recon_md_path, recon_json_path, approved_at, halted_at, halt_reason, "
-            "created_at, updated_at "
+            "interrupted_at, created_at, updated_at "
             "FROM runs WHERE id = ?",
             (pk,),
         ).fetchone()
@@ -185,6 +200,7 @@ class RunsRepository:
             approved_at=row["approved_at"],
             halted_at=row["halted_at"],
             halt_reason=row["halt_reason"],
+            interrupted_at=row["interrupted_at"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )

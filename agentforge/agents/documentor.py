@@ -1032,6 +1032,17 @@ async def documentor_node(state: PlatformState) -> Command:
 async def _documentor_dispatch(
     state: PlatformState, bus: Any, run_id: str, mode: str,
 ) -> Command:
+    from agentforge.db.runs import InvalidTransition, RunsRepository
+
+    def _db_transition(new_status: str, **kwargs: Any) -> None:
+        r = RunsRepository()
+        try:
+            r.transition(run_id, new_status, **kwargs)  # type: ignore[arg-type]
+        except (InvalidTransition, LookupError):
+            pass
+        finally:
+            r.close()
+
     if mode == "recon-draft":
         # Render recon.md + recon.json so the HITL gate sees a real artifact.
         try:
@@ -1063,6 +1074,7 @@ async def _documentor_dispatch(
             termination_reason="user_stopped",
             bus=bus,
         )
+        _db_transition("halted", halt_reason="user_stopped")
         await _publish(
             bus, run_id, build_run_status_changed(run_id=run_id, status="halted"),
         )
@@ -1076,6 +1088,7 @@ async def _documentor_dispatch(
         await write_run_report(
             run_id=run_id, state=state, is_partial=False, bus=bus,
         )
+        _db_transition("evaluating")
         await _publish(
             bus, run_id, build_run_status_changed(run_id=run_id, status="evaluating"),
         )

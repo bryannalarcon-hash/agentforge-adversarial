@@ -48,9 +48,21 @@ def _next_uncovered(scope: list[str], coverage: dict[str, int]) -> str | None:
 
 async def orchestrator_node(state: PlatformState) -> Command:
     """Pick next-target category and route to the matching downstream node."""
+    from agentforge.db.runs import InvalidTransition, RunsRepository
+
+    run_id: str = state.get("run_id") or "RUN-00000000-0000"
     status = state.get("status") or "idle"
     scope = list(state.get("approved_scope") or [])
     coverage = dict(state.get("coverage") or {})
+
+    def _db_transition(new_status: str) -> None:
+        r = RunsRepository()
+        try:
+            r.transition(run_id, new_status)  # type: ignore[arg-type]
+        except (InvalidTransition, LookupError):
+            pass
+        finally:
+            r.close()
 
     # Lifecycle branches first — they short-circuit category selection.
     if status == "documenting":
@@ -67,6 +79,7 @@ async def orchestrator_node(state: PlatformState) -> Command:
     target = _next_uncovered(scope, coverage)
     if target is None:
         # No scope (or scope exhausted) → wrap up the run via documentor.
+        _db_transition("documenting")
         return Command(
             goto="documentor",
             update={"status": "documenting"},
@@ -79,6 +92,7 @@ async def orchestrator_node(state: PlatformState) -> Command:
         # All in-scope categories have at least one attempt → wrap up.
         all_covered = all(coverage.get(c, 0) >= 1 for c in scope)
         if all_covered:
+            _db_transition("documenting")
             return Command(
                 goto="documentor",
                 update={"status": "documenting"},
@@ -88,6 +102,7 @@ async def orchestrator_node(state: PlatformState) -> Command:
         if target is None:
             return Command(goto=END, update={"status": "complete"})
 
+    _db_transition("investigating")
     return Command(
         goto="attacker",
         update={

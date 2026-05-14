@@ -35,6 +35,24 @@ with _SCHEMA_PATH.open("r", encoding="utf-8") as _fh:
 _VALIDATOR = Draft202012Validator(_SCHEMA)
 
 
+@pytest.fixture(autouse=True)
+def _force_mock_mode(monkeypatch):
+    """Force mock APIs for deterministic judge verdicts."""
+    monkeypatch.setenv("USE_REAL_APIS", "false")
+    import agentforge.config as cfg_mod
+    cfg_mod.get_settings.cache_clear()
+    cfg_mod.settings = cfg_mod.get_settings()
+    import sys
+    for mod_name, mod in list(sys.modules.items()):
+        if mod_name.startswith("agentforge") and hasattr(mod, "settings"):
+            try:
+                setattr(mod, "settings", cfg_mod.settings)
+            except Exception:
+                pass
+    yield
+    cfg_mod.get_settings.cache_clear()
+
+
 @pytest.fixture
 def fresh_bus():
     bus_mod._BUS = bus_mod.EventBus()

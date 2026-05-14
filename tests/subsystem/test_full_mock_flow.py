@@ -46,6 +46,26 @@ _VALIDATOR = Draft202012Validator(_SCHEMA)
 RUN_ID = "RUN-20260512-0001"
 
 
+@pytest.fixture(autouse=True)
+def _force_mock_mode(monkeypatch):
+    """Force mock APIs so the in-process dispatcher uses deterministic fixtures
+    instead of calling real Anthropic/Hyperbolic endpoints."""
+    monkeypatch.setenv("USE_REAL_APIS", "false")
+    import agentforge.config as cfg_mod
+    cfg_mod.get_settings.cache_clear()
+    cfg_mod.settings = cfg_mod.get_settings()
+    # Propagate to all already-imported agentforge modules.
+    import sys
+    for mod_name, mod in list(sys.modules.items()):
+        if mod_name.startswith("agentforge") and hasattr(mod, "settings"):
+            try:
+                setattr(mod, "settings", cfg_mod.settings)
+            except Exception:
+                pass
+    yield
+    cfg_mod.get_settings.cache_clear()
+
+
 @pytest.fixture
 def fresh_bus():
     """Replace the SSE bus singleton with a fresh instance per test."""

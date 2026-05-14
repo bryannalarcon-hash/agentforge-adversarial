@@ -122,7 +122,7 @@ async def attacker_node(state: PlatformState) -> dict[str, Any]:
         result = await dispatch_container(task)
     except Exception as exc:
         attempts = [_fallback_attempt(category, f"dispatch_error: {exc}")]
-        published_status = "failed"
+        published_status = "error"
     else:
         if result.status == "complete" and result.output is not None:
             attempts = _safe_get_attempts(result)
@@ -132,7 +132,7 @@ async def attacker_node(state: PlatformState) -> dict[str, Any]:
                 mutation_tree = tree
             if not attempts:
                 attempts = [_fallback_attempt(category, "no attempts in output")]
-                published_status = "failed"
+                published_status = "error"
         else:
             attempts = [
                 _fallback_attempt(
@@ -141,7 +141,7 @@ async def attacker_node(state: PlatformState) -> dict[str, Any]:
                 )
             ]
             published_status = (
-                "quarantined" if result.status == "quarantined" else "failed"
+                "quarantined" if result.status == "quarantined" else "error"
             )
 
     await bus.publish(

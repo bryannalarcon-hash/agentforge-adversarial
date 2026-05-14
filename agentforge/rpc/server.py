@@ -1178,9 +1178,14 @@ def build_app() -> FastAPI:
                 target_version_id=tv_row.id,
             )
             # Move pending → recon so observers see the lifecycle.
+            # Only swallow InvalidTransition (idempotent re-entry when a
+            # concurrent request already advanced the state). All other
+            # exceptions (DB locked, schema mismatch, etc.) must propagate
+            # so the caller gets 500 instead of a silently-stalled run.
+            from agentforge.db.runs import InvalidTransition as _IT
             try:
                 runs_repo.transition(run_id, "recon")
-            except Exception:  # pragma: no cover — transition guard isn't load-bearing here
+            except _IT:
                 pass
         finally:
             runs_repo.close()

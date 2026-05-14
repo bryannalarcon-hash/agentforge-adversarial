@@ -151,6 +151,15 @@ async def eval_node(state: PlatformState) -> dict[str, Any]:
         conn.close()
 
     # Final status → complete.
+    from agentforge.db.runs import InvalidTransition, RunsRepository
+    _r = RunsRepository()
+    try:
+        _r.transition(run_id, "complete")
+    except (InvalidTransition, LookupError):
+        pass
+    finally:
+        _r.close()
+
     pub = bus.publish(run_id, build_run_status_changed(run_id=run_id, status="complete"))
     if asyncio.iscoroutine(pub):
         await pub

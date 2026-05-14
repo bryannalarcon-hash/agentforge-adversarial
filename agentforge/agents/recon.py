@@ -227,6 +227,15 @@ async def recon_node(state: PlatformState) -> dict[str, Any]:
         ),
     )
 
+    from agentforge.db.runs import InvalidTransition, RunsRepository
+    _r = RunsRepository()
+    try:
+        _r.transition(run_id, "awaiting-approval")
+    except (InvalidTransition, LookupError):
+        pass
+    finally:
+        _r.close()
+
     return {
         "status": "awaiting-approval",
         # The Documentor recon-draft mode (slice 6) writes the actual

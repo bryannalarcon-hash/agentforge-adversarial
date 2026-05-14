@@ -73,8 +73,20 @@ async def recon_approval_node(state: PlatformState) -> Command:
     bus = get_event_bus()
     run_id = state.get("run_id") or "RUN-00000000-0000"
 
+    from agentforge.db.runs import InvalidTransition, RunsRepository
+
+    def _db_transition(new_status: str, **kwargs: Any) -> None:
+        r = RunsRepository()
+        try:
+            r.transition(run_id, new_status, **kwargs)  # type: ignore[arg-type]
+        except (InvalidTransition, LookupError):
+            pass  # InvalidTransition = already there; LookupError = no row yet (test/standalone)
+        finally:
+            r.close()
+
     if state.get("hands_off"):
         # Skip the gate; promote status straight to "approved" and continue.
+        _db_transition("approved")
         bus.publish_nowait(
             run_id, build_run_status_changed(run_id=run_id, status="approved")
         )
@@ -82,6 +94,10 @@ async def recon_approval_node(state: PlatformState) -> Command:
             goto="orchestrator",
             update={"status": "approved"},
         )
+
+    # Persist the parking status so consumers that come online after the SSE
+    # event was emitted can still learn the run is parked (not broken).
+    _db_transition("awaiting-approval")
 
     # Notify the SSE stream that we're parked at the gate.
     bus.publish_nowait(
@@ -96,12 +112,14 @@ async def recon_approval_node(state: PlatformState) -> Command:
     # Block here until the RPC layer resumes with a payload.
     decision: dict[str, Any] = interrupt(payload)
     if decision.get("stop"):
+        _db_transition("halted", halt_reason="user_stopped")
         return Command(
             goto="documentor",
             update={"status": "halted"},
         )
     if not decision.get("approved", False):
         # Reject — wrap up via documentor stop-mode (partial report) and END.
+        _db_transition("halted", halt_reason="rejected")
         return Command(
             goto="documentor",
             update={"status": "halted"},
@@ -110,6 +128,7 @@ async def recon_approval_node(state: PlatformState) -> Command:
     update: dict[str, Any] = {"status": "approved"}
     if decision.get("scope"):
         update["approved_scope"] = list(decision["scope"])
+    _db_transition("approved")
     bus.publish_nowait(
         run_id, build_run_status_changed(run_id=run_id, status="approved")
     )

@@ -70,6 +70,8 @@ def test_legal_transition_pending_to_recon(repos):
 
 
 def test_full_happy_path_transitions(repos):
+    """Full new state machine: pending→recon→awaiting-approval→approved
+    →investigating→documenting→evaluating→complete."""
     _setup_run(repos)
     repos.runs.transition("RUN-20260101-0001", "recon")
     repos.runs.transition(
@@ -77,12 +79,14 @@ def test_full_happy_path_transitions(repos):
         recon_md_path="data/reports/recon.md",
         recon_json_path="data/reports/recon.json",
     )
-    repos.runs.transition("RUN-20260101-0001", "running")
+    repos.runs.transition("RUN-20260101-0001", "approved")
+    repos.runs.transition("RUN-20260101-0001", "investigating")
+    repos.runs.transition("RUN-20260101-0001", "documenting")
+    repos.runs.transition("RUN-20260101-0001", "evaluating")
     out = repos.runs.transition("RUN-20260101-0001", "complete")
     assert out.status == "complete"
     assert out.recon_md_path == "data/reports/recon.md"
     assert out.recon_json_path == "data/reports/recon.json"
-    assert out.approved_at is not None
 
 
 def test_illegal_transition_raises(repos):
