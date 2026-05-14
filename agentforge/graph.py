@@ -165,7 +165,10 @@ def _build_graph_object() -> StateGraph:
     g.add_edge(START, "supervisor")
 
     # Static edges where the source node returns a state-delta dict (not Command):
-    g.add_edge("recon", "recon_approval")
+    # Q-023: recon → documentor so Documentor's recon-draft mode renders the doc
+    # before the HITL gate fires. Documentor's recon-draft branch routes to
+    # recon_approval after writing.
+    g.add_edge("recon", "documentor")
     g.add_edge("attacker", "judge")
     g.add_edge("judge", "orchestrator")
     g.add_edge("eval", END)

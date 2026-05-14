@@ -101,6 +101,31 @@ class RunsRepository:
         )
         return self._row_by_pk(cur.lastrowid)
 
+    def set_recon_paths(
+        self,
+        run_id: str,
+        *,
+        recon_md_path: str,
+        recon_json_path: str,
+    ) -> RunRow:
+        """Q-023: stamp recon paths without changing status.
+
+        Documentor's recon-draft writes the doc AFTER recon_node already
+        moved the row to awaiting-approval, so a self-loop transition()
+        would raise InvalidTransition and silently drop the path kwargs.
+        This method writes only the columns, preserving status.
+        """
+        current = self.get(run_id)
+        if current is None:
+            raise LookupError(f"no run with run_id={run_id!r}")
+        self._conn.execute(
+            "UPDATE runs SET recon_md_path = ?, recon_json_path = ?, "
+            "updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') "
+            "WHERE run_id = ?",
+            (recon_md_path, recon_json_path, run_id),
+        )
+        return self.get(run_id)  # type: ignore[return-value]
+
     def transition(
         self,
         run_id: str,

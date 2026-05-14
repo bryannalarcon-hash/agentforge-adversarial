@@ -1086,7 +1086,9 @@ async def _documentor_dispatch(
             r.close()
 
     if mode == "recon-draft":
-        # Render recon.md + recon.json so the HITL gate sees a real artifact.
+        # Q-023: write recon.md + recon.json BEFORE the HITL gate so the
+        # human reviewer has a rendered artifact. Then route to recon_approval
+        # which fires the interrupt() (instead of returning END as before).
         try:
             outcome = write_recon_draft(
                 run_id=run_id,
@@ -1097,13 +1099,29 @@ async def _documentor_dispatch(
             # node already published recon-approval; we just skip writing
             # so the gate still resolves.
             outcome = None
-        await _publish(
-            bus, run_id, build_run_status_changed(run_id=run_id, status="documenting"),
-        )
         update: dict[str, Any] = {}
         if outcome is not None:
             update["recon_doc_path"] = str(outcome.md_path)
-        return Command(goto=END, update=update)
+            # Stamp the run row's recon_md_path / recon_json_path columns
+            # without changing status (recon_node already transitioned to
+            # awaiting-approval; a self-loop transition() would raise
+            # InvalidTransition and silently drop the path kwargs).
+            try:
+                _r = RunsRepository()
+                try:
+                    _r.set_recon_paths(
+                        run_id,
+                        recon_md_path=str(outcome.md_path),
+                        recon_json_path=str(outcome.json_path),
+                    )
+                except LookupError:
+                    pass
+                finally:
+                    _r.close()
+            except Exception:
+                pass
+        # Q-023: continue to the recon_approval gate instead of ending here.
+        return Command(goto="recon_approval", update=update)
 
     if mode == "stop":
         # Partial wrap-up. File any judge-confirmed findings staged so far,
