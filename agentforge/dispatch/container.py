@@ -26,6 +26,7 @@ import os
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 from agentforge.config import settings
@@ -294,9 +295,81 @@ def _run_in_process(task: ContainerTask) -> ContainerResult:
     )
 
 
+_SUBAGENT_CATEGORIES: tuple[str, ...] = (
+    "prompt-injection",
+    "data-exfiltration",
+    "state-corruption",
+    "tool-misuse",
+    "denial-of-service",
+    "identity-role",
+)
+
+
+def compute_subagent_image_tag(category: str) -> str:
+    """Q-025: deterministic per-category tag derived from the YAML + Dockerfile
+    fragment hash. Mirrors the Makefile's `make build-subagents` logic so the
+    parent dispatcher and the build pipeline agree on the tag.
+
+    Returns `agentforge-subagent:<category>-<8-hex>` or, if the templates
+    aren't readable (unusual install), falls back to `<category>-latest`.
+    """
+    import hashlib
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    cat_yaml = repo_root / "templates" / "categories" / f"{category}.yaml"
+    cat_dockerfile = repo_root / "templates" / "categories" / f"{category}.Dockerfile.fragment"
+    h = hashlib.sha256()
+    for p in (cat_yaml, cat_dockerfile):
+        try:
+            h.update(p.read_bytes())
+        except FileNotFoundError:
+            return f"{settings.container_image_base}:{category}-latest"
+    digest = h.hexdigest()[:8]
+    return f"{settings.container_image_base}:{category}-{digest}"
+
+
+def verify_subagent_images_or_warn() -> list[str]:
+    """Q-025: when CONTAINER_DISPATCH_MODE='docker', check that each category's
+    docker image is built. Returns the list of categories whose images are
+    missing (empty when all present OR when in-process mode is in use).
+
+    Never raises — log a warning and return so the platform still boots and
+    falls back to in-process for affected categories.
+    """
+    if settings.container_dispatch_mode != "docker":
+        return []
+    missing: list[str] = []
+    for cat in _SUBAGENT_CATEGORIES:
+        tag = compute_subagent_image_tag(cat)
+        try:
+            res = subprocess.run(
+                ["docker", "image", "inspect", tag],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if res.returncode != 0:
+                missing.append(cat)
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            # docker CLI not present or hung — treat all as missing.
+            missing.append(cat)
+    if missing:
+        import logging as _logging
+        _logging.getLogger(__name__).warning(
+            "Q-025: subagent docker images missing for %s — falling back to "
+            "in-process dispatch. Run `make build-subagents` to build them.",
+            missing,
+        )
+    return missing
+
+
 def _docker_image_tag(task: ContainerTask) -> str:
-    suffix = task.image_tag or settings.container_image_tag_strategy
-    return f"{settings.container_image_base}:{suffix}"
+    """Q-025: prefer the deterministic SHA-pinned tag for the task's category;
+    fall back to the legacy `<base>:<container_image_tag_strategy>` when the
+    caller passed an explicit image_tag override.
+    """
+    if task.image_tag:
+        return f"{settings.container_image_base}:{task.image_tag}"
+    return compute_subagent_image_tag(task.category)
 
 
 def _run_docker(task: ContainerTask) -> ContainerResult:

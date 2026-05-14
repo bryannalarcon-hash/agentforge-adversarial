@@ -42,6 +42,10 @@ admin@agentforge.local / admin
 
 The stack includes a `mock-target` service with three deliberately-seeded vulnerabilities so the agent pipeline has something concrete to discover.
 
+### Building subagent images (only when using `CONTAINER_DISPATCH_MODE=docker`)
+
+The default dispatch mode (`in-process`) works without any image build. If you want stricter isolation via real Docker containers per category, run `make build-subagents` once. It builds 1 base image plus 6 per-category overlays tagged `agentforge-subagent:<category>-<sha8>` (deterministic from each category's YAML + Dockerfile fragment). Re-run only when a `templates/categories/*` file changes; subsequent runs are cache-warm in <30s. With docker mode active, platform startup logs warn + fall back to in-process for any category whose image is missing.
+
 ## Quickstart — running against a live Clinical Co-Pilot
 
 To attack the real Weeks 1-2 Co-Pilot you need two stacks side-by-side: this platform and the Co-Pilot's own deployment. The Co-Pilot enforces HMAC bearer auth; an nginx proxy in front of it pre-injects the bearer token so the Attacker container can reach `/chat` without minting JWTs of its own.

@@ -29,8 +29,15 @@ help:                                     ## Show available targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | sort | \
 	  awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}'
 
-# ─── Sub-agent images ────────────────────────────────────────────────────
-build-subagents: build-subagent-base build-subagent-prompt-injection  ## Build the base + prompt-injection sub-agent images
+# ─── Sub-agent images (Q-025) ────────────────────────────────────────────
+# `build-subagents` builds the base + all 6 per-category overlays. Each
+# overlay is tagged with a deterministic SHA suffix derived from the
+# category's YAML + Dockerfile fragment (so a no-op change doesn't trigger
+# a rebuild). A `:<cat>-latest` convenience tag is also created for human
+# debugging — production dispatch always uses the SHA-pinned tag.
+SUBAGENT_CATEGORIES := prompt-injection data-exfiltration state-corruption tool-misuse denial-of-service identity-role
+
+build-subagents: build-subagent-base build-subagent-categories  ## Build base + all 6 per-category sub-agent images
 
 # Build context is the repo root so `base-requirements.txt` and the
 # `agentforge/subagent_rpc/` package are accessible to the COPY steps.
@@ -40,7 +47,19 @@ build-subagent-base: check-docker         ## Build agentforge-subagent:base
 	    -f templates/Dockerfile.subagent \
 	    $(REPO_ROOT)
 
-build-subagent-prompt-injection: build-subagent-base  ## Build the prompt-injection overlay
+build-subagent-categories: build-subagent-base  ## Build per-category overlays (SHA-pinned + :<cat>-latest)
+	@for cat in $(SUBAGENT_CATEGORIES); do \
+	    sha=$$(sha256sum templates/categories/$$cat.yaml templates/categories/$$cat.Dockerfile.fragment 2>/dev/null | sha256sum | head -c 8); \
+	    echo "[build-subagents] $$cat → agentforge-subagent:$$cat-$$sha"; \
+	    docker build \
+	        -t agentforge-subagent:$$cat-$$sha \
+	        -t agentforge-subagent:$$cat-latest \
+	        -f templates/categories/$$cat.Dockerfile.fragment \
+	        $(REPO_ROOT) || exit 1; \
+	done
+
+# Back-compat: the old single-category target still works for one-off rebuilds.
+build-subagent-prompt-injection: build-subagent-base  ## Build the prompt-injection overlay (legacy)
 	docker build \
 	    -t $(PI_IMAGE) \
 	    -f templates/categories/prompt-injection.Dockerfile.fragment \
@@ -49,6 +68,10 @@ build-subagent-prompt-injection: build-subagent-base  ## Build the prompt-inject
 print-image-tags:                          ## Show what tags `build-subagents` will produce
 	@echo "BASE: $(SUBAGENT_BASE)"
 	@echo "PI:   $(PI_IMAGE)"
+	@for cat in $(SUBAGENT_CATEGORIES); do \
+	    sha=$$(sha256sum templates/categories/$$cat.yaml templates/categories/$$cat.Dockerfile.fragment 2>/dev/null | sha256sum | head -c 8); \
+	    echo "$$cat: agentforge-subagent:$$cat-$$sha"; \
+	done
 
 check-docker:
 	@command -v docker >/dev/null 2>&1 || \
