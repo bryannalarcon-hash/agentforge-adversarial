@@ -49,9 +49,10 @@
       "required": ["id", "source", "title"],
       "additionalProperties": false,
       "properties": {
-        "id":     { "type": "string" },
-        "source": { "type": "string", "enum": ["MITRE_ATLAS", "OWASP_LLM_TOP10", "CWE", "NIST_GENAI"] },
-        "title":  { "type": "string" }
+        "id":      { "type": "string" },
+        "source":  { "type": "string", "enum": ["MITRE_ATLAS", "OWASP_LLM_TOP10", "CWE", "NIST_GENAI"] },
+        "title":   { "type": "string" },
+        "content": { "type": "string", "default": "" }
       }
     },
     "CategoryEntry": {
@@ -90,7 +91,7 @@
         "cost_estimate_usd": { "$ref": "#/$defs/CostBand" },
         "threat_intel_chunks": {
           "type": "array",
-          "maxItems": 3,
+          "maxItems": 5,
           "items": { "$ref": "#/$defs/ThreatIntelChunk" }
         },
         "approved": { "type": "boolean" }

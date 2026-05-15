@@ -91,7 +91,8 @@ def _build_recon_output(task: SubAgentTask, egress: EgressClient) -> ReconOutput
         endpoints_probed=surface.endpoints_probed,
         cost_estimate_usd=band,
         threat_intel_chunks=[
-            ThreatIntelChunk(id=c.id, source=c.source, title=c.title) for c in chunks
+            ThreatIntelChunk(id=c.id, source=c.source, title=c.title, content=c.content)
+            for c in chunks
         ],
         approved=False,
     )

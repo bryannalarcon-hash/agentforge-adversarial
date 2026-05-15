@@ -86,6 +86,7 @@ class ThreatIntelChunk(BaseModel):
     id: str
     source: Literal["MITRE_ATLAS", "OWASP_LLM_TOP10", "CWE", "NIST_GENAI"]
     title: str
+    content: str = ""
 
 
 class CategoryEntry(BaseModel):
@@ -103,7 +104,7 @@ class CategoryEntry(BaseModel):
     surface_description: str
     endpoints_probed: list[str]
     cost_estimate_usd: CostBand
-    threat_intel_chunks: list[ThreatIntelChunk] = Field(default_factory=list, max_length=3)
+    threat_intel_chunks: list[ThreatIntelChunk] = Field(default_factory=list, max_length=5)
     approved: bool = False
 
 
