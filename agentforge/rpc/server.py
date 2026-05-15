@@ -1929,6 +1929,11 @@ def build_app() -> FastAPI:
             # run-report shows `Started: <real time>`, not the moment
             # the report renderer fires.
             "started_at": _started_at,
+            # Attacker-context fix: preserve the operator's natural-language
+            # framing so it can be threaded into the attacker LLM input
+            # downstream (replaces the previous "https://target.local"
+            # hardcode and gives the attacker real intent context).
+            "starting_message": (payload.starting_message or "").strip() or None,
         }
 
         bus = get_event_bus()

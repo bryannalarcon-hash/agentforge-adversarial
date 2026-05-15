@@ -188,6 +188,10 @@ class Settings(BaseSettings):
         default=3,
         description="Cap on Judge → Attacker revision round-trips inside one container.",
     )
+    max_turns_per_attempt: int = Field(
+        default=2,
+        description="Multi-turn dialogue budget within ONE attack attempt. Each turn = 1 attacker-LLM call + 1 target POST; the LLM sees the target's previous response and adapts. Default 2 keeps real-API cost bounded.",
+    )
     attacker_container_timeout_seconds: float = Field(
         default=600.0,
         description="Attacker container wall-clock cap (worst case 5 attempts × 3 cycles ≈ 450s with safety margin).",

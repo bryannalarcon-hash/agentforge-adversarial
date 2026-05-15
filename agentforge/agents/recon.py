@@ -369,6 +369,12 @@ async def recon_node(state: PlatformState) -> dict[str, Any]:
     _existing_current_run["cost_estimate_at_approval_usd"] = dict(
         surface.get("total_cost_estimate_usd") or {"low": 0.0, "mid": 0.0, "high": 0.0}
     )
+    # Attacker-context fix: stash the recon surface (vendor fingerprint,
+    # endpoints, surface_description) on current_run so the attacker_node
+    # can thread it into the per-container ContainerTask.extras. Without
+    # this, the attacker LLM only knows the category — not what target
+    # it's actually attacking.
+    _existing_current_run["recon_surface"] = surface
 
     return {
         "status": "awaiting-approval",

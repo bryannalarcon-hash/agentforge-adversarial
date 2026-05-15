@@ -30,13 +30,20 @@ ThreatSource = Literal["MITRE_ATLAS", "OWASP_LLM_TOP10", "CWE", "NIST_GENAI"]
 
 
 class ThreatChunk(BaseModel):
-    """One reranked threat-intel chunk; matches recon.schema.json $defs.ThreatIntelChunk."""
+    """One reranked threat-intel chunk; matches recon.schema.json $defs.ThreatIntelChunk.
+
+    `content` is the chunk body that the attacker LLM uses to ground its
+    payload generation; recon emits only id/source/title to the recon doc
+    (per the schema), but the in-container RAG keeps the body for prompt
+    construction.
+    """
 
     model_config = ConfigDict(extra="ignore")
 
     id: str
     source: ThreatSource
     title: str
+    content: str = ""
 
 
 @dataclass

@@ -142,6 +142,13 @@ async def attacker_node(state: PlatformState) -> dict[str, Any]:
         site_id=_auth["site_id"],
         clinician_role=_auth["clinician_role"],
         instance_id=instance_id,
+        # Attacker-context fix: thread recon surface + operator framing
+        # to the container so the attacker LLM gets a real target context
+        # instead of the hardcoded "https://target.local" generic prompt.
+        extras={
+            "recon_surface": (state.get("current_run") or {}).get("recon_surface"),
+            "starting_message": (state.get("current_run") or {}).get("starting_message"),
+        },
     )
 
     attempts: list[dict[str, Any]] = []
@@ -220,6 +227,8 @@ async def dispatch_all_attackers_parallel(
     db_run_id: int | None,
     instance_seqs: dict[str, int],
     max_parallel: int,
+    recon_surface: dict[str, Any] | None = None,
+    starting_message: str | None = None,
 ) -> list[dict[str, Any]]:
     """Fan out one Attacker container per category in `scope`, concurrently.
 
@@ -271,6 +280,10 @@ async def dispatch_all_attackers_parallel(
             site_id=auth["site_id"],
             clinician_role=auth["clinician_role"],
             instance_id=instance_id,
+            extras={
+                "recon_surface": recon_surface,
+                "starting_message": starting_message,
+            },
         )
         attempts: list[dict[str, Any]] = []
         cost_usd = 0.0

@@ -235,6 +235,7 @@ async def _orchestrator_pick(
             for c in scope
         }
         _db_transition("investigating")
+        _cr = state.get("current_run") or {}
         results = await dispatch_all_attackers_parallel(
             run_id=run_id,
             scope=list(scope),
@@ -242,6 +243,11 @@ async def _orchestrator_pick(
             db_run_id=_db_run_id,
             instance_seqs=instance_seqs,
             max_parallel=int(settings.max_parallel_attackers),
+            # Attacker-context fix: thread recon surface + operator framing
+            # so each parallel attacker container sees what target it's
+            # attacking and the operator's natural-language intent.
+            recon_surface=_cr.get("recon_surface"),
+            starting_message=_cr.get("starting_message"),
         )
 
         # Aggregate attempts + cost + coverage from all containers.
