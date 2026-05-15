@@ -64,6 +64,20 @@ def build_auth_headers(
     where the signed payload is `<unix_ts>.<body>` (mirroring W1/W2's
     server-side verifier shape). Other schemes (incl. 'none') return {}.
     """
+    # `static-bearer` is the simple white-box mode: `secret` IS the bearer
+    # token (e.g. a precomputed JWT signed offline with the target's HMAC
+    # secret). No per-request computation; useful for HS256-JWT-validating
+    # targets like the OpenEMR co-pilot agent where minting at-rest with a
+    # 5-year exp avoids deploying a sidecar token-minter.
+    if scheme == "static-bearer":
+        if not secret:
+            return {}
+        headers: dict[str, str] = {"Authorization": f"Bearer {secret}"}
+        if site_id is not None:
+            headers["X-Site-Id"] = site_id
+        if clinician_role is not None:
+            headers["X-Clinician-Role"] = clinician_role
+        return headers
     if scheme != "hmac-bearer":
         return {}
     if not secret:
