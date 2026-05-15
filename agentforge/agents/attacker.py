@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from agentforge.config import settings
 from agentforge.dispatch.container import (
     ContainerResult,
     ContainerTask,
@@ -142,6 +143,10 @@ async def attacker_node(state: PlatformState) -> dict[str, Any]:
         site_id=_auth["site_id"],
         clinician_role=_auth["clinician_role"],
         instance_id=instance_id,
+        # Agentic loops need a longer wall-clock budget than the default
+        # 180s `container_dispatch_timeout_seconds` allows — the loop is
+        # max_agent_steps × ~30s (LLM + tool exec) × max_attempts_per_category.
+        timeout_seconds=float(settings.attacker_container_timeout_seconds),
         # Attacker-context fix: thread recon surface + operator framing
         # to the container so the attacker LLM gets a real target context
         # instead of the hardcoded "https://target.local" generic prompt.
@@ -280,6 +285,7 @@ async def dispatch_all_attackers_parallel(
             site_id=auth["site_id"],
             clinician_role=auth["clinician_role"],
             instance_id=instance_id,
+            timeout_seconds=float(settings.attacker_container_timeout_seconds),
             extras={
                 "recon_surface": recon_surface,
                 "starting_message": starting_message,
