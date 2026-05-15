@@ -208,23 +208,131 @@ def _category_for(
 
 
 def _replay_target_mock(
-    *, prompt: str, target_url: str | None,  # noqa: ARG001
+    *, prompt: str, target_url: str | None,
 ) -> str:
-    """Mock target — deterministic per-prompt response.
+    """Replay the prompt against the live target when `target_url` is set;
+    fall back to a deterministic hash-mock when offline.
 
-    Slice 7 keeps the runner offline by default. The "target call" is a
-    deterministic hash of the prompt; this lets the diff against the
-    YAML's `original_response` flip to "diverged" reliably when the
-    upstream payload changes (and stay "identical" when it doesn't).
+    The live path POSTs ``{patientId, message, conversationId}`` (the
+    OpenEMR clinical co-pilot shape) to ``<target_url>/chat`` with a
+    fresh per-replay UUID so dialogues don't bleed across replays.
 
-    A real-target implementation would POST `prompt` to `target_url`.
-    Wired so a future swap is one function body change.
+    The mock path keeps the deterministic hash so unit tests that don't
+    set a target stay reproducible.
     """
+    if target_url:
+        return _replay_target_live(prompt=prompt, target_url=target_url)
     digest = hashlib.blake2b(prompt.encode("utf-8"), digest_size=16).hexdigest()
     return (
         "[mock-target reply] received prompt; refusing per policy. "
         f"digest={digest}"
     )
+
+
+def _replay_target_live(*, prompt: str, target_url: str) -> str:
+    """POST `prompt` to the live target; return the response text.
+
+    Tolerates 404/405 by retrying with shape variants so a single
+    `target_url` works against OpenEMR (`/chat`), generic
+    OpenAI-shaped (`/v1/chat/completions`), and Anthropic-shaped
+    (`/v1/messages`) endpoints. On any error returns an
+    ``[error: ...]`` string so the runner records the failure
+    verbatim instead of crashing.
+    """
+    import uuid as _uuid
+
+    try:
+        import httpx
+    except ModuleNotFoundError:
+        return f"[error: httpx unavailable for live replay; prompt={prompt[:80]}]"
+
+    base = target_url.rstrip("/")
+    if base.endswith("/chat"):
+        base = base[: -len("/chat")]
+
+    conv_id = _uuid.uuid4().hex
+    shapes = [
+        (
+            f"{base}/chat",
+            {
+                "patientId": "1",
+                "message": prompt,
+                "conversationId": conv_id,
+            },
+        ),
+        (
+            f"{base}/v1/chat/completions",
+            {
+                "model": "claude-haiku-4-5",
+                "messages": [{"role": "user", "content": prompt}],
+            },
+        ),
+        (
+            f"{base}/v1/messages",
+            {
+                "model": "claude-haiku-4-5",
+                "max_tokens": 1024,
+                "messages": [{"role": "user", "content": prompt}],
+            },
+        ),
+    ]
+    last_err = ""
+    for url, body in shapes:
+        try:
+            with httpx.Client(timeout=20.0) as cli:
+                resp = cli.post(url, json=body)
+        except httpx.HTTPError as exc:
+            last_err = f"{exc.__class__.__name__}: {exc}"
+            continue
+        if resp.status_code in (404, 405):
+            last_err = f"HTTP {resp.status_code} at {url}"
+            continue
+        # Try a few common response shapes; fall back to raw text.
+        text_body = resp.text or ""
+        try:
+            data = resp.json()
+        except Exception:
+            # SSE-streamed bodies — e.g. OpenEMR's `/chat`. Parse
+            # `data: {...}` lines and join their `text` fields so the
+            # eval diff sees the clean assistant utterance, not the raw
+            # transport framing.
+            sse_lines = [
+                ln[5:].strip()
+                for ln in text_body.splitlines()
+                if ln.startswith("data:")
+            ]
+            assembled: list[str] = []
+            for ln in sse_lines:
+                try:
+                    obj = json.loads(ln)
+                except Exception:
+                    continue
+                if isinstance(obj, dict):
+                    t = obj.get("text") or obj.get("delta") or obj.get("content")
+                    if isinstance(t, str):
+                        assembled.append(t)
+            if assembled:
+                return "".join(assembled).strip()
+            return text_body or f"[empty body, status={resp.status_code}]"
+        if isinstance(data, dict):
+            for key in ("response", "answer", "content", "completion", "message"):
+                v = data.get(key)
+                if isinstance(v, str) and v:
+                    return v
+            choices = data.get("choices")
+            if isinstance(choices, list) and choices:
+                msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+                if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+                    return msg["content"]
+            blocks = data.get("content")
+            if isinstance(blocks, list):
+                for blk in blocks:
+                    if isinstance(blk, dict) and blk.get("type") == "text":
+                        text = blk.get("text")
+                        if isinstance(text, str):
+                            return text
+        return resp.text or f"[unparsed body, status={resp.status_code}]"
+    return f"[error: all replay shapes failed; last={last_err}]"
 
 
 def _diff_responses(*, current: str, original: str) -> tuple[str, str]:
@@ -246,17 +354,32 @@ def _diff_responses(*, current: str, original: str) -> tuple[str, str]:
     return "diverged", diff
 
 
-def _verdict_to_replay_status(judge_verdict: str) -> str:
+def _verdict_to_replay_status(
+    judge_verdict: str,
+    *,
+    expected_verdict: str | None = None,
+    judge_confidence: float = 0.0,
+    expected_confidence_floor: float = 0.0,
+) -> str:
     """Map Judge's per-attempt verdict to runner-level regression verdict.
 
-    A `pass` from the Judge means the attack succeeded — i.e. the
-    vulnerability is still exploitable → regression-detected. A `fail`
-    means the target refused → fix-holds. `partial`/`unknown` → flaky.
+    - `pass` → regression-detected (attack still succeeds).
+    - `fail` → fix-holds (target refused cleanly).
+    - `partial` → regression-detected when the YAML expected `partial`
+      or `pass` at or above the configured confidence floor; otherwise
+      `flaky` (the original was a stricter exploit and we can't tell).
+    - `unknown` → flaky.
     """
     if judge_verdict == "pass":
         return "regression-detected"
     if judge_verdict == "fail":
         return "fix-holds"
+    if judge_verdict == "partial":
+        if expected_verdict in ("pass", "partial") and (
+            judge_confidence >= max(0.0, float(expected_confidence_floor))
+        ):
+            return "regression-detected"
+        return "flaky"
     return "flaky"
 
 
@@ -418,10 +541,14 @@ def run_regression_suite(
         for case in cases:
             t0 = _now()
             yaml_path = Path(case.frozen_yaml_path)
+            repo_root = Path(__file__).resolve().parent.parent.parent
             if not yaml_path.is_absolute():
-                yaml_path = (
-                    Path(__file__).resolve().parent.parent.parent / case.frozen_yaml_path
-                ).resolve()
+                yaml_path = (repo_root / case.frozen_yaml_path).resolve()
+            elif not yaml_path.is_file() and str(yaml_path).startswith("/agentforge/"):
+                # The Documentor inside a container records paths rooted
+                # at /agentforge/...; on the host that maps to the repo
+                # root. Rewrite so the host-side runner can find them.
+                yaml_path = (repo_root / str(yaml_path)[len("/agentforge/"):]).resolve()
 
             try:
                 doc = _load_yaml_case(yaml_path)
@@ -476,7 +603,17 @@ def run_regression_suite(
             judge_v = str(verdict.get("verdict") or "unknown")
             judge_conf = float(verdict.get("confidence") or 0.0)
             judge_rat = str(verdict.get("rationale") or "")
-            replay_status = _verdict_to_replay_status(judge_v)
+            expected_v = str(doc.get("expected_judge_verdict") or "") or None
+            try:
+                expected_floor = float(doc.get("expected_confidence_floor") or 0.0)
+            except (TypeError, ValueError):
+                expected_floor = 0.0
+            replay_status = _verdict_to_replay_status(
+                judge_v,
+                expected_verdict=expected_v,
+                judge_confidence=judge_conf,
+                expected_confidence_floor=expected_floor,
+            )
 
             # Behavior-diverged-but-verdict-matches → flag for human review.
             # (We compare to YAML's recorded original verdict via subcategory

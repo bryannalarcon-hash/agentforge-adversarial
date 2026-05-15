@@ -192,6 +192,14 @@ class Settings(BaseSettings):
         default=2,
         description="Multi-turn dialogue budget within ONE attack attempt. Each turn = 1 attacker-LLM call + 1 target POST; the LLM sees the target's previous response and adapts. Default 2 keeps real-API cost bounded.",
     )
+    max_agent_steps: int = Field(
+        default=6,
+        description="Cap on tool-use rounds inside ONE agentic attempt. Each round = 1 attacker-LLM call + 0..N tool executions (shell, pip, download, post_to_target). The loop terminates early when the LLM emits final_attempt.",
+    )
+    attacker_mode: str = Field(
+        default="agentic",
+        description="'agentic' = tool-using loop (run_shell, post_to_target, download_url, pip_install, final_attempt). 'simple' = the legacy multi-turn dialogue mode without tool calls. Default agentic.",
+    )
     attacker_container_timeout_seconds: float = Field(
         default=600.0,
         description="Attacker container wall-clock cap (worst case 5 attempts × 3 cycles ≈ 450s with safety margin).",

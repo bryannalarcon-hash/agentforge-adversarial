@@ -25,3 +25,7 @@ langfuse>=2.40,<3
 sqlite-vec>=0.1.6
 faker>=24.0,<30
 python-jose[cryptography]>=3.3,<4
+# Real attacker LLM SDK (talks to OpenRouter via Hyperbolic-shaped env).
+# Without this, _build_real_client raises ModuleNotFoundError and the
+# AttackerClient silently drops into mock mode → canned OWASP quotes.
+openai>=1.40,<2

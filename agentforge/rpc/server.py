@@ -1540,17 +1540,51 @@ def build_app() -> FastAPI:
         # Q-034: surface per-invocation dispatch backend + container_id so
         # the Q-021/Q-032 Playwright specs can assert each row used the
         # expected backend ('docker' in prod, 'in-process' for tests).
+        # Also surface the RAG observability — threat-intel chunks the
+        # container retrieved + per-attempt cited_chunks — so the
+        # operator can audit RAG groundedness without parsing the raw
+        # output_json blobs.
         subagent_invocations: list[dict[str, Any]] = []
         try:
             conn = get_connection()
             try:
                 rows = conn.execute(
                     "SELECT id, agent_type, category, instance_id, container_id, "
-                    "backend, status, started_at, finished_at "
+                    "backend, status, started_at, finished_at, output_json "
                     "FROM subagent_invocations WHERE run_id = ? ORDER BY id ASC",
                     (row.id,),
                 ).fetchall()
+                import json as _json_local
                 for r in rows:
+                    rag_chunks: list[dict[str, Any]] = []
+                    cited_by_attempt: list[dict[str, Any]] = []
+                    try:
+                        out = _json_local.loads(r["output_json"] or "null")
+                    except Exception:
+                        out = None
+                    if isinstance(out, dict):
+                        # Recon + attacker payloads both carry threat_intel_chunks;
+                        # attacker payloads also carry attempts[].cited_chunks.
+                        chunks = out.get("threat_intel_chunks") or []
+                        if isinstance(chunks, list):
+                            for c in chunks:
+                                if isinstance(c, dict):
+                                    rag_chunks.append({
+                                        "id": c.get("id"),
+                                        "source": c.get("source"),
+                                        "title": c.get("title"),
+                                    })
+                        attempts = out.get("attempts") or []
+                        if isinstance(attempts, list):
+                            for a in attempts:
+                                if not isinstance(a, dict):
+                                    continue
+                                cited = a.get("cited_chunks") or []
+                                if cited:
+                                    cited_by_attempt.append({
+                                        "attempt_id": a.get("id"),
+                                        "cited_chunks": list(cited),
+                                    })
                     subagent_invocations.append({
                         "id": r["id"],
                         "agent_type": r["agent_type"],
@@ -1561,6 +1595,9 @@ def build_app() -> FastAPI:
                         "status": r["status"],
                         "started_at": r["started_at"],
                         "finished_at": r["finished_at"],
+                        # RAG observability:
+                        "threat_intel_chunks": rag_chunks,
+                        "cited_chunks_by_attempt": cited_by_attempt,
                     })
             finally:
                 conn.close()

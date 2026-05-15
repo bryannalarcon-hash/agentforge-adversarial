@@ -448,6 +448,29 @@ def _run_docker(task: ContainerTask) -> ContainerResult:
     # Optional langfuse host pass-through (read by the container).
     if settings.langfuse_host:
         cmd.extend(["--env", f"LANGFUSE_HOST={settings.langfuse_host}"])
+
+    # Forward the env vars the in-container clients need. Without these
+    # the AttackerClient drops into mock mode (USE_REAL_APIS absent) and
+    # the OpenAI SDK has no key to call OpenRouter with — both look like
+    # silent successes because the attacker_client mock returns canned
+    # OWASP quotes. Explicitly pass everything the subagent process reads
+    # via `os.environ.get(...)` (per the egress.py / attacker_client.py /
+    # cost_reporter.py boundary modules).
+    _forward = [
+        "USE_REAL_APIS",
+        "HYPERBOLIC_API_KEY", "HYPERBOLIC_BASE_URL", "HYPERBOLIC_HOST",
+        "HYPERBOLIC_ATTACKER_PRIMARY", "HYPERBOLIC_ATTACKER_FALLBACK",
+        "ATTACKER_MODEL",
+        "ATTACKER_MODE",
+        "MAX_AGENT_STEPS", "MAX_TURNS_PER_ATTEMPT",
+        "MAX_ATTEMPTS_PER_CATEGORY", "MAX_REVISION_CYCLES",
+        "EGRESS_TOOL_HOSTS",
+        "AGENT_HMAC_SECRET",  # only used when target requires it
+    ]
+    for k in _forward:
+        v = os.environ.get(k)
+        if v is not None and v != "":
+            cmd.extend(["--env", f"{k}={v}"])
     cmd.append(image)
 
     try:

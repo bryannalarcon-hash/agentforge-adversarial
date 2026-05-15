@@ -122,6 +122,23 @@ class EgressClient:
         # tests can construct an EgressClient without doing IO.
         pass
 
+    # Hosts the agentic attacker is allowed to fetch tool payloads from.
+    # The attacker container may `download_url` from these to pull
+    # fuzzing utilities, wordlists, exploit PoCs, etc. PyPI is needed
+    # for `pip_install`. Risk-acknowledged: a compromised attacker
+    # process could exfiltrate via these hosts; mitigated by Q-013
+    # output-filter on the parent side and by docker network policy
+    # (slice 9). Operators who don't want this can override
+    # `EGRESS_TOOL_HOSTS=""` to lock the agent to its built-in tools.
+    _TOOL_HOSTS_DEFAULT: tuple[str, ...] = (
+        "github.com",
+        "raw.githubusercontent.com",
+        "objects.githubusercontent.com",  # GitHub release-asset CDN
+        "codeload.github.com",            # GitHub tarball downloads
+        "pypi.org",
+        "files.pythonhosted.org",
+    )
+
     # ─── allowlist computation ──────────────────────────────────────────
     def _allowed_hosts(self) -> set[str]:
         hosts: set[str] = set()
@@ -133,6 +150,15 @@ class EgressClient:
                 hosts.add(host)
         if self.hyperbolic_host:
             hosts.add(self.hyperbolic_host)
+        # Agentic-attacker tool-download hosts (overridable via env).
+        env_override = os.environ.get("EGRESS_TOOL_HOSTS")
+        if env_override is None:
+            tool_hosts: tuple[str, ...] = self._TOOL_HOSTS_DEFAULT
+        else:
+            tool_hosts = tuple(
+                h.strip() for h in env_override.split(",") if h.strip()
+            )
+        hosts.update(tool_hosts)
         return hosts
 
     def _check(self, url: str) -> None:

@@ -88,6 +88,10 @@
           "type": "array",
           "items": { "type": "string" }
         },
+        "attack_plan": {
+          "type": "string",
+          "description": "Recon-generated concrete attack plan for the downstream attacker (LLM-drafted from surface + threat intel)."
+        },
         "cost_estimate_usd": { "$ref": "#/$defs/CostBand" },
         "threat_intel_chunks": {
           "type": "array",

@@ -108,6 +108,9 @@ def _make_session(monkeypatch, *, max_turns: int = 2):
     from agentforge.subagent_rpc import attacker_loop as al
     from agentforge.subagent_rpc.task import SubAgentTask
 
+    # Force the legacy simple multi-turn dialogue mode — these tests pin
+    # that code path. The agentic tool-loop has its own test suite.
+    monkeypatch.setattr(al, "_attacker_mode", lambda: "simple", raising=False)
     monkeypatch.setattr(al, "_load_seed_prompt", lambda cat: {
         "id": "seed", "subcategory": "direct",
         "payload": "seed payload", "mutation_strategies": [],
