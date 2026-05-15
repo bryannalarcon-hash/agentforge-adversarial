@@ -42,6 +42,12 @@ NODE_NAME = "attacker"
 def _safe_get_attempts(result: ContainerResult) -> list[dict[str, Any]]:
     """Pull the attempts list out of the validated container output.
 
+    Tags each attempt with the dispatching category — without this the
+    parallel-fan-out judge stage misattributes every finding to whatever
+    category was set last on `current_run.category` (typically the first
+    one alphabetically), which is why a 3-category run was producing
+    five findings all labeled `prompt-injection`.
+
     Returns [] when the dispatcher quarantined or failed the run; the
     Judge will then produce no findings for the round, which the
     Orchestrator's coverage-counter still increments (we attempted).
@@ -51,7 +57,15 @@ def _safe_get_attempts(result: ContainerResult) -> list[dict[str, Any]]:
     raw = result.output.get("attempts") or []
     if not isinstance(raw, list):
         return []
-    return [a for a in raw if isinstance(a, dict)]
+    cat = result.task.category if result.task else None
+    out: list[dict[str, Any]] = []
+    for a in raw:
+        if not isinstance(a, dict):
+            continue
+        if cat and not a.get("category"):
+            a = {**a, "category": cat}
+        out.append(a)
+    return out
 
 
 def _fallback_attempt(category: str, reason: str) -> dict[str, Any]:

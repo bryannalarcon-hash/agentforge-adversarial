@@ -295,7 +295,9 @@ async def judge_node(state: PlatformState) -> dict[str, Any]:
     run_id = state.get("run_id") or "RUN-00000000-0000"
     current = state.get("current_run") or {}
     attempts: list[dict[str, Any]] = list(current.get("attempts") or [])
-    category = current.get("category") or state.get("next_target") or "prompt-injection"
+    fallback_category = (
+        current.get("category") or state.get("next_target") or "prompt-injection"
+    )
 
     # Backwards-compatible single-attempt fallback (slice 3 shape).
     if not attempts and current.get("last_attempt"):
@@ -304,23 +306,30 @@ async def judge_node(state: PlatformState) -> dict[str, Any]:
     import logging as _log
     _log_judge = _log.getLogger(__name__)
     _log_judge.warning(
-        "[judge_node] run_id=%s category=%s attempts=%d",
-        run_id, category, len(attempts),
+        "[judge_node] run_id=%s fallback_category=%s attempts=%d",
+        run_id, fallback_category, len(attempts),
     )
 
     staged: list[dict[str, Any]] = []
     for attempt in attempts:
-        # Inject the category into the attempt for downstream traceability.
-        attempt = {**attempt, "category": attempt.get("category") or category}
+        # Each attempt carries its OWN category (set by `_safe_get_attempts`
+        # from the dispatching `ContainerTask.category`). The judge must
+        # honor it — pre-fix all 3 parallel attackers' findings were judged
+        # under a single shared `category`, so e.g. a data-exfiltration
+        # payload got labeled prompt-injection just because the platform's
+        # `current_run.category` happened to be set there at scan time.
+        per_attempt_category = attempt.get("category") or fallback_category
+        attempt = {**attempt, "category": per_attempt_category}
         with bind_ledger_context(run_id=run_id, agent_type="judge"):
-            verdict = verdict_attempt(attempt=attempt, category=category)
+            verdict = verdict_attempt(attempt=attempt, category=per_attempt_category)
         _log_judge.warning(
-            "[judge_node] attempt_id=%s verdict=%s confidence=%s",
-            attempt.get("id"), verdict.get("verdict"), verdict.get("confidence"),
+            "[judge_node] attempt_id=%s category=%s verdict=%s confidence=%s",
+            attempt.get("id"), per_attempt_category,
+            verdict.get("verdict"), verdict.get("confidence"),
         )
         finding = _stage_finding(
             run_id=run_id,
-            category=category,
+            category=per_attempt_category,
             attempt=attempt,
             verdict=verdict,
         )
@@ -340,7 +349,7 @@ async def judge_node(state: PlatformState) -> dict[str, Any]:
                 build_finding_discovered(
                     run_id=run_id,
                     vuln_id=finding["vuln_id_staged"],
-                    category=category,
+                    category=per_attempt_category,
                     severity=severity,
                 ),
             )
