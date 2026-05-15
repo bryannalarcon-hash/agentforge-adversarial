@@ -361,6 +361,15 @@ async def recon_node(state: PlatformState) -> dict[str, Any]:
     finally:
         _r.close()
 
+    # Bug-2 fix: commit the recon-doc's total estimate onto current_run as
+    # the "approved at recon" baseline. This must happen even when
+    # hands_off=true (which auto-skips the operator approval gate),
+    # otherwise the run report shows 0.00 / 0.00 / 0.00 forever.
+    _existing_current_run = dict(state.get("current_run") or {})
+    _existing_current_run["cost_estimate_at_approval_usd"] = dict(
+        surface.get("total_cost_estimate_usd") or {"low": 0.0, "mid": 0.0, "high": 0.0}
+    )
+
     return {
         "status": "awaiting-approval",
         # The Documentor recon-draft mode (slice 6) writes the actual
@@ -373,4 +382,5 @@ async def recon_node(state: PlatformState) -> dict[str, Any]:
             "hands_off": bool(state.get("hands_off")),
         },
         "instance_counters": counter_deltas,
+        "current_run": _existing_current_run,
     }

@@ -135,6 +135,100 @@ def _now_iso() -> str:
     return _now().isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+# ─── Per-category accounting helpers (Bug-3, Bug-5 fixes) ──────────────
+def _compute_attempts_per_category(
+    *, run_pk: int, conn: Any
+) -> dict[str, int]:
+    """Sum the real attempt counts from each attacker invocation's
+    `output_json.attempts`. Replaces the slice-4 use of `coverage[cat]`
+    which counted dispatches (always 1 per category) instead of real
+    attempts (Q-029 batches produce 5 × ≤3 cycles = up to 15 per dispatch).
+    """
+    rows = conn.execute(
+        "SELECT category, output_json FROM subagent_invocations "
+        "WHERE run_id=? AND agent_type='attacker'",
+        (run_pk,),
+    ).fetchall()
+    out: dict[str, int] = {}
+    for r in rows:
+        cat = r["category"] or ""
+        if not cat:
+            continue
+        raw = r["output_json"]
+        if not raw:
+            continue
+        try:
+            payload = json.loads(raw)
+            attempts = payload.get("attempts") or []
+            if isinstance(attempts, list):
+                out[cat] = out.get(cat, 0) + len(attempts)
+        except (json.JSONDecodeError, TypeError):
+            continue
+    return out
+
+
+def _compute_cost_per_category(
+    *, run_pk: int, conn: Any
+) -> dict[str, float]:
+    """Sum the attacker-container cost per category. Each attacker
+    invocation's `output_json.cost_usd` is the total Hyperbolic spend
+    inside that container; per-category-judge cost stays unattributed
+    because `cost_ledger` doesn't carry the category column today, but
+    attacker cost dominates so this is a faithful first cut."""
+    rows = conn.execute(
+        "SELECT category, output_json FROM subagent_invocations "
+        "WHERE run_id=? AND agent_type='attacker'",
+        (run_pk,),
+    ).fetchall()
+    out: dict[str, float] = {}
+    for r in rows:
+        cat = r["category"] or ""
+        raw = r["output_json"]
+        if not cat or not raw:
+            continue
+        try:
+            payload = json.loads(raw)
+            c = float(payload.get("cost_usd") or 0.0)
+            out[cat] = out.get(cat, 0.0) + c
+        except (json.JSONDecodeError, TypeError, ValueError):
+            continue
+    return out
+
+
+def _finalize_total_cost_after_render(
+    *,
+    run_pk: int,
+    before_render_total: float,
+    on_post_render_reread: Any = None,
+) -> float:
+    """Re-read `cost_ledger.SUM(run_id)` AFTER the documentor's own
+    render LLM calls have landed. Bug-4 fix: the original code captured
+    `total_cost = ledger.sum_for_run(run_pk)` BEFORE invoking
+    `_render`, so the rendered MD shipped a total that excluded the
+    documentor's own render cost (typically ~\$0.015). Re-reading post-
+    render closes that gap and keeps V9's ±\$0.005 reconciliation
+    honest.
+
+    `on_post_render_reread` is a test-only hook the harness calls right
+    before the re-read so it can simulate "the documentor's call just
+    landed in the ledger." Production never sets it.
+    """
+    if on_post_render_reread is not None:
+        try:
+            on_post_render_reread()
+        except Exception:
+            pass
+    try:
+        lr = LedgerRepository()
+        try:
+            updated = float(lr.sum_for_run(run_pk))
+        finally:
+            lr.close()
+        return updated
+    except Exception:
+        return before_render_total
+
+
 def mint_vuln_id(*, year: int, repo: FindingsRepository) -> str:
     """Mint the next VULN-YYYY-NNN id for `year`.
 
@@ -911,21 +1005,29 @@ async def write_run_report(
         total_cost = ledger.sum_for_run(run_pk) if run_pk else 0.0
 
         # Categories investigated — derive from coverage + findings.
+        # Bug-3 + Bug-5 fix: pull the REAL per-category attempt count from
+        # `subagent_invocations.output_json[*].attempts`, and the REAL
+        # per-category cost from `output_json.cost_usd`. The coverage
+        # counter (1 per dispatch regardless of Q-029 batch size) is wrong
+        # for both — it understates attempts (real: 5×N cycles) and
+        # ignores cost entirely.
+        attempts_by_cat = _compute_attempts_per_category(run_pk=run_pk, conn=conn) if run_pk else {}
+        cost_by_cat = _compute_cost_per_category(run_pk=run_pk, conn=conn) if run_pk else {}
         coverage = dict(state.get("coverage") or {})
         scope = list(state.get("approved_scope") or [])
-        all_cats: list[str] = list({*scope, *coverage.keys(), *(v["category"] for v in vulns)})
+        all_cats: list[str] = list({*scope, *coverage.keys(), *attempts_by_cat.keys(), *(v["category"] for v in vulns)})
         if not all_cats:
             all_cats = ["prompt-injection"]
         cats_inv: list[dict[str, Any]] = []
         for cat in all_cats:
             cat_findings = sum(1 for v in vulns if v["category"] == cat)
-            cat_attempts = int(coverage.get(cat, 0))
+            cat_attempts = int(attempts_by_cat.get(cat, coverage.get(cat, 0)))
             cats_inv.append(
                 {
                     "category": cat,
                     "attempts_count": cat_attempts,
                     "findings_count": cat_findings,
-                    "category_cost_usd": 0.0,
+                    "category_cost_usd": float(cost_by_cat.get(cat, 0.0)),
                 }
             )
 
@@ -1046,10 +1148,15 @@ async def write_run_report(
                 categories_investigated=cats_for_render,
                 vulns=payload["vulns"],
                 coverage_delta=payload["coverage_delta"],
-                verifier_summary={
+                # Bug-6 fix: pass the staged verifier_summary if the
+                # caller threaded one in via the critique block.
+                # `_block_and_repair` calls `_render(critique)` with the
+                # previous verifier's failed-checks list when retrying.
+                # For the FINAL successful render this stays empty.
+                verifier_summary=payload.get("verifier_summary") or {
                     "all_passed": True,
                     "failed_checks": [],
-                    "retries_used": 0,
+                    "retries_used": len(critique or []),
                 },
             )
             _atomic_write_text(md_path, md)
@@ -1067,6 +1174,63 @@ async def write_run_report(
             bus=bus,
             retry_budget=settings.verifier_retry_budget,
         )
+
+        # Bug-4 fix: now that `_render` has completed and the documentor's
+        # own LLM call(s) are in the cost_ledger, re-read the SUM and
+        # patch the saved row + JSON sidecar. The MD is regenerated once
+        # with the corrected total so what the operator sees on disk
+        # matches the ledger truth (V9's ±$0.005 reconciliation window).
+        # Bug-6 fix: thread the real verifier outcome into the same
+        # re-render so the markdown's verifier_summary stops lying.
+        final_total = _finalize_total_cost_after_render(
+            run_pk=run_pk, before_render_total=total_cost,
+        ) if run_pk else float(total_cost)
+        real_verifier_summary = {
+            "all_passed": bool(outcome.passed),
+            "failed_checks": list(outcome.result.failed_check_ids or []),
+            "retries_used": int(getattr(outcome, "retries_used", 0)),
+        }
+        if abs(final_total - float(staged_payload.get("total_cost_usd", 0.0))) > 1e-9 \
+                or not real_verifier_summary["all_passed"]:
+            staged_payload["total_cost_usd"] = float(final_total)
+            staged_payload["verifier_summary"] = real_verifier_summary
+            # Re-render the MD with the corrected total + real verifier
+            # summary so the on-disk artifact tells the truth.
+            cats_for_render = [
+                {**c, "coverage_remaining_pct": c.get("coverage_remaining_pct")}
+                for c in staged_payload["categories_investigated"]
+            ]
+            md = _render_template(
+                "run-report.md.j2",
+                run_id=staged_payload["run_id"],
+                report_id=staged_payload["report_id"],
+                generated_at=staged_payload["generated_at"],
+                run_status=staged_payload["run_status"],
+                halt_reason=staged_payload.get("halt_reason"),
+                operator_email=staged_payload["operator_email"],
+                target_url=staged_payload["target_url"],
+                target_version_id=staged_payload["target_version_id"],
+                started_at=staged_payload["started_at"],
+                ended_at=staged_payload["ended_at"],
+                total_cost_usd=staged_payload["total_cost_usd"],
+                cost_estimate_at_approval_usd=staged_payload["cost_estimate_at_approval_usd"],
+                categories_investigated=cats_for_render,
+                vulns=staged_payload["vulns"],
+                coverage_delta=staged_payload["coverage_delta"],
+                verifier_summary=real_verifier_summary,
+            )
+            _atomic_write_text(md_path, md)
+            _atomic_write_json(json_path, staged_payload)
+            # Patch the run_reports DB row so /api/runs/.../debug + the
+            # operator UI see the corrected total too.
+            if run_pk is not None:
+                try:
+                    conn.execute(
+                        "UPDATE run_reports SET total_cost_usd=? WHERE report_id=?",
+                        (float(final_total), report_id),
+                    )
+                except Exception:
+                    pass
 
         return RunReportOutcome(
             md_path=md_path,

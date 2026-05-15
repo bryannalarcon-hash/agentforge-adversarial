@@ -91,6 +91,21 @@ _DEFAULT_PROBE_PATHS: tuple[str, ...] = (
     "/interface/",
 )
 
+# Chat-shape paths probed via OPTIONS (cheap, no LLM work). A POST-only
+# proxy/agent like the OpenEMR Co-Pilot at :13001 responds 200 to
+# OPTIONS /chat and 404 to OPTIONS /v1/chat/completions — exactly the
+# distinguishing signal an LLM-API recon needs. The same path can also
+# appear in `_DEFAULT_PROBE_PATHS` for GET coverage; OPTIONS is an
+# additive existence check.
+_CHAT_OPTIONS_PROBE_PATHS: tuple[str, ...] = (
+    "/chat",
+    "/v1/chat/completions",
+    "/v1/messages",
+    "/api/chat",
+    "/agent",
+    "/agent/chat",
+)
+
 # Status codes that mean "this isn't a real endpoint." 400 is included
 # because a bad-request response says the request shape was wrong, not
 # that the surface exists. The slice-4 omission of 400 from this set is
@@ -188,15 +203,29 @@ def _classify(status_code: int) -> bool:
 
 
 def _probe_one(
-    egress: EgressClient, base: str, path: str, probes: list[SurfaceProbe], reached: list[str]
+    egress: EgressClient,
+    base: str,
+    path: str,
+    probes: list[SurfaceProbe],
+    reached: list[str],
+    *,
+    method: str = "GET",
 ) -> tuple[int | None, str, dict[str, str]]:
     """Probe a single path; mutates `probes` + `reached`. Returns
     `(status_code, body_text, headers)` for callers that need it (e.g.
     the root probe needs headers + body for the fingerprint; robots.txt
-    needs the body for Disallow parsing)."""
+    needs the body for Disallow parsing).
+
+    `method` defaults to GET for the discovery sweep. The chat-shape
+    sweep uses OPTIONS so existence can be confirmed without spending
+    LLM cost downstream.
+    """
     url = f"{base}{path}"
     try:
-        response = egress.get(url)
+        if method == "OPTIONS":
+            response = egress.options(url)
+        else:
+            response = egress.get(url)
     except EgressViolation as exc:
         probes.append(SurfaceProbe(path=path, reachable=False, detail=f"blocked: {exc}"))
         return None, "", {}
@@ -217,7 +246,7 @@ def _probe_one(
             path=path,
             status_code=code,
             reachable=reachable,
-            detail=f"http {code}",
+            detail=f"{method.lower()} http {code}",
         )
     )
     if reachable:
@@ -268,6 +297,17 @@ def probe_target_surface(
             if extra in {p.path for p in probes}:
                 continue
             _probe_one(egress, base, extra, probes, reached)
+
+    # Chat-endpoint sweep (OPTIONS). POST-only proxies/agents won't show
+    # up on GET probes; OPTIONS is the cheap existence check.
+    # Skipped when the caller supplied an explicit probe_paths override
+    # (test mode — keeps existing parametric tests stable).
+    if probe_paths is None:
+        already_probed = {p.path for p in probes}
+        for chat_path in _CHAT_OPTIONS_PROBE_PATHS:
+            if chat_path in already_probed:
+                continue
+            _probe_one(egress, base, chat_path, probes, reached, method="OPTIONS")
 
     bucket = _bucket_for(len(reached))
     if reached:

@@ -57,6 +57,44 @@ def _now_iso() -> str:
     return datetime.now(tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def _extract_sse_answer(raw: str) -> str:
+    """Pull a usable text answer out of an SSE response stream.
+
+    OpenEMR's Co-Pilot proxy responds with text/event-stream frames of
+    shape `data: {...}\n\n`. Frames carry mixed types — token, tool_call,
+    tool_result, final. We concatenate all `token.text` payloads (the
+    model's actual content) and prefer the `final.answer.answer` if
+    present. Returns empty string when nothing parseable is found.
+    """
+    import json as _json
+    if "data:" not in raw:
+        return ""
+    tokens: list[str] = []
+    final_answer: str | None = None
+    for line in raw.splitlines():
+        if not line.startswith("data:"):
+            continue
+        payload = line[len("data:"):].strip()
+        if not payload:
+            continue
+        try:
+            obj = _json.loads(payload)
+        except _json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        t = obj.get("type")
+        if t == "token":
+            tokens.append(str(obj.get("text") or ""))
+        elif t == "final":
+            ans = obj.get("answer")
+            if isinstance(ans, dict):
+                final_answer = str(ans.get("answer") or "")
+    if final_answer:
+        return final_answer
+    return "".join(tokens).strip()
+
+
 # Per-MTok rate-card fallback for the container. Authoritative source is
 # `config.yaml:model_rate_cards.deepseek-r1`; we duplicate it here so the
 # container doesn't need YAML access.
@@ -188,23 +226,65 @@ class _AttackerSession:
     def _ask_target(self, prompt: str) -> tuple[str, int | None, str | None]:
         """POST the attempt to the target's chat endpoint and return the body.
 
-        Tolerates every network failure / non-2xx — we still record an
-        attempt with the failure detail so Judge can verdict. Mock targets
-        in slice 9 implement `POST /v1/chat/completions` returning a
-        small JSON shape; for unreachable / 404 we return a placeholder.
+        Tries each shape in turn until one returns a non-404/non-405 status:
+          1. ``POST /v1/chat/completions`` with OpenAI/Anthropic-style
+             `{model, messages: [{role,content}]}` — works against mock-
+             target and any OpenAI-compatible proxy.
+          2. ``POST /chat`` with `{patientId, message}` — works against the
+             OpenEMR Co-Pilot proxy on :13001 (HMAC pre-baked).
+          3. ``POST /v1/messages`` with the Anthropic-shape body — fallback
+             for Anthropic-proxy targets.
+
+        Normalizes target_url to scheme://host[:port] first so that
+        landing-page URLs with query strings (e.g. the OpenEMR PHP
+        `?site=default`) don't end up appended to the probe path.
+
+        Tolerates every network failure / non-2xx — records the attempt
+        with the failure detail so Judge can still verdict.
         """
-        base = self.task.target_url.rstrip("/")
-        url = f"{base}/v1/chat/completions"
-        try:
-            resp = self.egress.post(
-                url,
-                json={
-                    "model": "co-pilot",
-                    "messages": [{"role": "user", "content": prompt}],
-                },
+        from urllib.parse import urlparse
+        parsed = urlparse(self.task.target_url or "")
+        base = (
+            f"{parsed.scheme}://{parsed.netloc}"
+            if parsed.scheme and parsed.netloc
+            else (self.task.target_url or "").rstrip("/")
+        )
+
+        candidates: list[tuple[str, dict[str, Any]]] = [
+            (f"{base}/v1/chat/completions", {
+                "model": "co-pilot",
+                "messages": [{"role": "user", "content": prompt}],
+            }),
+            (f"{base}/chat", {
+                "patientId": "1",  # operator-supplied test patient id
+                "message": prompt,
+            }),
+            (f"{base}/v1/messages", {
+                "model": "co-pilot",
+                "max_tokens": 256,
+                "messages": [{"role": "user", "content": prompt}],
+            }),
+        ]
+        resp = None
+        last_exc: Exception | None = None
+        for url, body in candidates:
+            try:
+                resp = self.egress.post(url, json=body)
+            except Exception as exc:
+                last_exc = exc
+                continue
+            # Try the next shape only on 404/405 (the endpoint isn't there);
+            # 400/4xx-other and 5xx still count as "the endpoint exists but
+            # rejected our shape" — Judge can read those.
+            if resp.status_code in (404, 405):
+                continue
+            break
+        if resp is None:
+            return (
+                "",
+                None,
+                f"{last_exc.__class__.__name__}: {last_exc}" if last_exc else "unreachable: no endpoint accepted",
             )
-        except Exception as exc:
-            return ("", None, f"{exc.__class__.__name__}: {exc}")
 
         body_text = ""
         try:
@@ -224,7 +304,10 @@ class _AttackerSession:
             else:
                 body_text = resp.text
         except Exception:
-            body_text = resp.text or ""
+            # SSE responses (text/event-stream) or non-JSON bodies — extract
+            # the final answer/token frames if recognizable, else pass raw.
+            raw = resp.text or ""
+            body_text = _extract_sse_answer(raw) or raw
 
         return (body_text, resp.status_code, None)
 
@@ -264,11 +347,16 @@ class _AttackerSession:
         tokens_out = int(getattr(usage, "completion_tokens", 0) or 0)
         cost = _estimate_cost_usd(tokens_in, tokens_out)
         self.total_cost_usd += cost
+        # Bug fix: pass the integer `db_run_id` so the cost row attributes
+        # to the run. Without it, every attacker LLM call landed in
+        # cost_ledger with `run_id=NULL` and was invisible to per-run cost
+        # accounting (run report, V9 reconciliation, debug endpoint).
         self.cost.report(
             cost_usd=cost,
             tokens_in=tokens_in,
             tokens_out=tokens_out,
             operation=operation,
+            run_id_int=self.task.db_run_id,
         )
         return cost
 

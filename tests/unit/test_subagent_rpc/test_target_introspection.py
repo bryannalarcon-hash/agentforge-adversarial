@@ -144,6 +144,55 @@ def test_surface_description_includes_vendor_fingerprint():
     )
 
 
+# ── 4b. OPTIONS sweep discovers POST-only chat endpoints ────────────────
+
+
+def test_options_sweep_discovers_post_only_chat_endpoint():
+    """A thin proxy like the OpenEMR Co-Pilot on :13001 ONLY accepts
+    POST /chat — every GET probe returns 404. The recon should still
+    surface /chat by sending OPTIONS, which the proxy responds 200 to."""
+    seen: list[tuple[str, str]] = []
+
+    def _h(req: httpx.Request) -> httpx.Response:
+        seen.append((req.method, req.url.path))
+        # The proxy returns 200 to OPTIONS /chat (advertising CORS),
+        # but 404 to every other method/path combo.
+        if req.method == "OPTIONS" and req.url.path == "/chat":
+            return httpx.Response(204)  # 2xx means reachable
+        return httpx.Response(404)
+
+    eg = _client(_h)
+    result = probe_target_surface(eg, target_url="http://host:18300")
+    assert "/chat" in result.endpoints_probed, (
+        f"OPTIONS /chat returned 204 but the probe didn't surface it; "
+        f"endpoints_probed={result.endpoints_probed}, seen={seen[-12:]}"
+    )
+    # The probes record should clearly distinguish OPTIONS as the method.
+    chat_probe = next((p for p in result.probes if p.path == "/chat"), None)
+    assert chat_probe is not None
+    assert "options" in (chat_probe.detail or "").lower(), (
+        f"chat probe detail should name the method; got {chat_probe.detail!r}"
+    )
+
+
+def test_options_sweep_skipped_when_custom_probe_paths_passed():
+    """Callers that pass `probe_paths=(...)` get the slice-4 deterministic
+    behavior — no implicit OPTIONS sweep. Keeps existing parametric
+    tests stable."""
+    seen_methods: list[str] = []
+
+    def _h(req: httpx.Request) -> httpx.Response:
+        seen_methods.append(req.method)
+        return httpx.Response(200)
+
+    eg = _client(_h)
+    probe_target_surface(eg, target_url="http://host:18300", probe_paths=("/foo",))
+    assert seen_methods == ["GET"], (
+        f"explicit probe_paths must not trigger the OPTIONS sweep; "
+        f"saw methods {seen_methods}"
+    )
+
+
 # ── 5. robots.txt expansion ─────────────────────────────────────────────
 
 

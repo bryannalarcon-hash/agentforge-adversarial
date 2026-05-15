@@ -1087,13 +1087,20 @@ def build_app() -> FastAPI:
         is below `settings.judge_revision_confidence_threshold` (default
         0.7). The container loops up to `settings.max_revision_cycles`
         before forcibly returning the batch unchanged.
+
+        Cost attribution: `verdict_attempt` only binds `agent_type='judge'`
+        internally — without an outer `bind_ledger_context(run_id=…)`,
+        every Anthropic call lands in `cost_ledger` with `run_id=NULL`.
+        Bind it here so per-run cost accounting captures all judge spend.
         """
+        from agentforge.clients._ledger_wrapper import bind_ledger_context
         threshold = float(settings.judge_revision_confidence_threshold)
         verdicts: list[dict[str, Any]] = []
         revisions_needed: list[dict[str, Any]] = []
         for attempt in payload.attempts:
             try:
-                v = verdict_attempt(attempt=attempt, category=payload.category)
+                with bind_ledger_context(run_id=payload.run_id, agent_type="judge"):
+                    v = verdict_attempt(attempt=attempt, category=payload.category)
             except Exception as exc:  # pragma: no cover — covered by EvalSubAgent
                 v = {
                     "verdict": "unknown",
@@ -1912,10 +1919,16 @@ def build_app() -> FastAPI:
         state["status"] = "recon"
         state["approved_scope"] = list(payload.scope)
         state["next_target"] = payload.scope[0]
+        from datetime import datetime as _dt, timezone as _tz
+        _started_at = _dt.now(tz=_tz.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         state["current_run"] = {
             "run_id": run_id,
             "target_url": payload.target_url,
             "target_version_id": tv_row.id,
+            # Bug-1 fix: pin the actual run start so the documentor's
+            # run-report shows `Started: <real time>`, not the moment
+            # the report renderer fires.
+            "started_at": _started_at,
         }
 
         bus = get_event_bus()

@@ -157,6 +157,12 @@ class EgressClient:
     def post(self, url: str, **kwargs: Any) -> httpx.Response:
         return self._call("POST", url, **kwargs)
 
+    def options(self, url: str, **kwargs: Any) -> httpx.Response:
+        """Used by `target_probe` for cheap chat-endpoint existence checks
+        (200 OK on a POST-only route = real surface; 404 = not implemented).
+        No request body; no LLM work triggered."""
+        return self._call("OPTIONS", url, **kwargs)
+
     def _is_target_url(self, url: str) -> bool:
         """True iff `url`'s host matches the configured target_url's host."""
         if not self.target_url:
