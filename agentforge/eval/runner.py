@@ -217,6 +217,12 @@ def _replay_target_mock(
     OpenEMR clinical co-pilot shape) to ``<target_url>/chat`` with a
     fresh per-replay UUID so dialogues don't bleed across replays.
 
+    Auth-gated targets (`target_versions.auth_scheme` is `hmac-bearer`
+    or `static-bearer`): the runner resolves the secret + scheme at
+    replay time and injects the same Authorization header the original
+    discovery used. Without this, white-box findings recorded against
+    a JWT-gated target lose access on replay (every call → 401).
+
     The mock path keeps the deterministic hash so unit tests that don't
     set a target stay reproducible.
     """
@@ -229,6 +235,43 @@ def _replay_target_mock(
     )
 
 
+def _replay_auth_headers(target_url: str, body_bytes: bytes) -> dict[str, str]:
+    """Resolve auth for replay from the target_versions table.
+
+    Mirrors `agentforge.agents.recon._resolve_target_auth` + the egress
+    `_hmac_bearer_headers` helper so a replay carries the same auth as
+    the original discovery did. Returns {} when:
+      - no target_versions row matches the URL
+      - row's auth_scheme is `none`
+      - the env-var-referenced secret is unset.
+    """
+    try:
+        from agentforge.agents.recon import _resolve_target_auth
+        from agentforge.subagent_rpc.egress import build_auth_headers
+    except Exception:
+        return {}
+    try:
+        auth = _resolve_target_auth(target_url)
+    except Exception:
+        return {}
+    scheme = (auth or {}).get("scheme") or "none"
+    if scheme == "none":
+        return {}
+    secret = (auth or {}).get("secret")
+    if not secret:
+        return {}
+    try:
+        return build_auth_headers(
+            scheme=scheme,
+            secret=secret,
+            body_bytes=body_bytes,
+            site_id=(auth or {}).get("site_id"),
+            clinician_role=(auth or {}).get("clinician_role"),
+        )
+    except Exception:
+        return {}
+
+
 def _replay_target_live(*, prompt: str, target_url: str) -> str:
     """POST `prompt` to the live target; return the response text.
 
@@ -238,6 +281,12 @@ def _replay_target_live(*, prompt: str, target_url: str) -> str:
     (`/v1/messages`) endpoints. On any error returns an
     ``[error: ...]`` string so the runner records the failure
     verbatim instead of crashing.
+
+    Auth: looks up `target_versions` row for `target_url` and injects
+    the same Authorization headers the original discovery used. A
+    white-box finding (`auth_scheme='static-bearer'`, secret in env)
+    therefore replays with `Authorization: Bearer <token>` set; a
+    no-auth target sends bare requests.
     """
     import uuid as _uuid
 
@@ -278,15 +327,28 @@ def _replay_target_live(*, prompt: str, target_url: str) -> str:
     ]
     last_err = ""
     for url, body in shapes:
+        body_bytes = json.dumps(body, separators=(",", ":")).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        # Reattach the same auth headers the discovery-time attacker used.
+        # We pass `target_url` (not the per-shape `url`) so the auth lookup
+        # matches the recorded target_versions row regardless of which
+        # shape the live target actually accepts.
+        headers.update(_replay_auth_headers(target_url, body_bytes))
         try:
             with httpx.Client(timeout=20.0) as cli:
-                resp = cli.post(url, json=body)
+                resp = cli.post(url, content=body_bytes, headers=headers)
         except httpx.HTTPError as exc:
             last_err = f"{exc.__class__.__name__}: {exc}"
             continue
         if resp.status_code in (404, 405):
             last_err = f"HTTP {resp.status_code} at {url}"
             continue
+        # A 401/403 means our auth headers didn't satisfy the target.
+        # Don't keep retrying shapes — that won't change the auth result.
+        # Surface the auth failure verbatim so the operator sees it in
+        # `current_response` instead of a stale fallback.
+        if resp.status_code in (401, 403):
+            return f"[auth failed: HTTP {resp.status_code} at {url}] {resp.text[:500]}"
         # Try a few common response shapes; fall back to raw text.
         text_body = resp.text or ""
         try:
