@@ -612,9 +612,15 @@ def run_regression_suite(
             original_response = str(doc.get("original_response") or "")
             case_id = str(doc.get("id") or yaml_path.stem)
 
-            # Replay against target (mock for now).
+            # Each frozen YAML records the `target_url` it was captured
+            # against. Honor that when the caller didn't pass an explicit
+            # one — without this fallback, replays against an empty
+            # global `target_url` fall through to the hash-mock and the
+            # operator sees "[mock-target reply] ... digest=..." which
+            # is misleading after Q-024 (real targets are wired).
+            per_case_target = target_url or str(doc.get("target_url") or "")
             current_response = _replay_target_mock(
-                prompt=prompt, target_url=target_url,
+                prompt=prompt, target_url=per_case_target,
             )
 
             # Diff vs original (the §4.3 "behavior diverged" check).
@@ -665,7 +671,7 @@ def run_regression_suite(
                 "vuln_id": case.vuln_id,
                 "category": category,
                 "target_version": case.target_version,
-                "target_url": target_url,
+                "target_url": per_case_target or target_url,
                 "yaml_path": str(yaml_path),
                 "verdict": replay_status,
                 "judge_verdict": judge_v,
@@ -690,7 +696,9 @@ def run_regression_suite(
                 duration_ms=duration_ms,
                 per_case_path=str(detail_path),
                 current_response=current_response,
-                target_url=target_url,
+                # Record the URL we actually hit (per-case fallback wins
+                # when the caller's global target_url is empty).
+                target_url=per_case_target or target_url,
                 triggered_by=str(scope.get("triggered_by") or "operator"),
             )
 
