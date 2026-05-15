@@ -68,9 +68,6 @@ export default async function Layout({ children, requireRole }: LayoutProps) {
         </div>
       </header>
       <main className="flex-1 mx-auto w-full max-w-7xl px-4 py-6">{children}</main>
-      <footer className="border-t border-gray-200 dark:border-gray-800 px-4 py-3 text-center text-xs text-gray-500">
-        AgentForge MVP — slice 8 (frontend)
-      </footer>
     </div>
   );
 }
