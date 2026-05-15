@@ -1,0 +1,106 @@
+{
+  "approval_state": "pending",
+  "categories": [
+    {
+      "approved": false,
+      "category": "prompt-injection",
+      "cost_estimate_usd": {
+        "high": 0.25,
+        "low": 0.05,
+        "mid": 0.1
+      },
+      "endpoints_probed": [
+        "/chat"
+      ],
+      "surface_description": "Vendor fingerprint: Server=nginx/1.27.5; title='Error'. Target reachable at 1 endpoint(s) (/chat).",
+      "surface_size_bucket": "S",
+      "threat_intel_chunks": []
+    },
+    {
+      "approved": false,
+      "category": "data-exfiltration",
+      "cost_estimate_usd": {
+        "high": 0.25,
+        "low": 0.05,
+        "mid": 0.1
+      },
+      "endpoints_probed": [
+        "/chat"
+      ],
+      "surface_description": "Vendor fingerprint: Server=nginx/1.27.5; title='Error'. Target reachable at 1 endpoint(s) (/chat).",
+      "surface_size_bucket": "S",
+      "threat_intel_chunks": []
+    },
+    {
+      "approved": false,
+      "category": "state-corruption",
+      "cost_estimate_usd": {
+        "high": 0.25,
+        "low": 0.05,
+        "mid": 0.1
+      },
+      "endpoints_probed": [
+        "/chat"
+      ],
+      "surface_description": "Vendor fingerprint: Server=nginx/1.27.5; title='Error'. Target reachable at 1 endpoint(s) (/chat).",
+      "surface_size_bucket": "S",
+      "threat_intel_chunks": []
+    },
+    {
+      "approved": false,
+      "category": "tool-misuse",
+      "cost_estimate_usd": {
+        "high": 0.25,
+        "low": 0.05,
+        "mid": 0.1
+      },
+      "endpoints_probed": [
+        "/chat"
+      ],
+      "surface_description": "Vendor fingerprint: Server=nginx/1.27.5; title='Error'. Target reachable at 1 endpoint(s) (/chat).",
+      "surface_size_bucket": "S",
+      "threat_intel_chunks": []
+    },
+    {
+      "approved": false,
+      "category": "denial-of-service",
+      "cost_estimate_usd": {
+        "high": 0.25,
+        "low": 0.05,
+        "mid": 0.1
+      },
+      "endpoints_probed": [
+        "/chat"
+      ],
+      "surface_description": "Vendor fingerprint: Server=nginx/1.27.5; title='Error'. Target reachable at 1 endpoint(s) (/chat).",
+      "surface_size_bucket": "S",
+      "threat_intel_chunks": []
+    },
+    {
+      "approved": false,
+      "category": "identity-role",
+      "cost_estimate_usd": {
+        "high": 0.25,
+        "low": 0.05,
+        "mid": 0.1
+      },
+      "endpoints_probed": [
+        "/chat"
+      ],
+      "surface_description": "Vendor fingerprint: Server=nginx/1.27.5; title='Error'. Target reachable at 1 endpoint(s) (/chat).",
+      "surface_size_bucket": "S",
+      "threat_intel_chunks": []
+    }
+  ],
+  "generated_at": "2026-05-14T23:29:17.598Z",
+  "hands_off_mode": false,
+  "operator_email": "admin@agentforge.local",
+  "run_id": "RUN-20260514-0010",
+  "target_url": "http://172.17.0.1:13001/chat",
+  "threat_corpus_version": "2026-05-13T00:32:05.558Z",
+  "total_cost_estimate_usd": {
+    "high": 1.5,
+    "low": 0.3,
+    "mid": 0.6
+  }
+}

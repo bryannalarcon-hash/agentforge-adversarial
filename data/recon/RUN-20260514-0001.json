@@ -1,0 +1,32 @@
+{
+  "approval_state": "pending",
+  "categories": [
+    {
+      "approved": false,
+      "category": "prompt-injection",
+      "cost_estimate_usd": {
+        "high": 0.6,
+        "low": 0.1,
+        "mid": 0.25
+      },
+      "endpoints_probed": [
+        "/health",
+        "/openapi.json"
+      ],
+      "surface_description": "Target reachable at 2 endpoint(s) (/health, /openapi.json).",
+      "surface_size_bucket": "M",
+      "threat_intel_chunks": []
+    }
+  ],
+  "generated_at": "2026-05-14T20:04:37.974Z",
+  "hands_off_mode": false,
+  "operator_email": "admin@agentforge.local",
+  "run_id": "RUN-20260514-0001",
+  "target_url": "http://mock-target:8300",
+  "threat_corpus_version": "2026-05-13T00:32:05.558Z",
+  "total_cost_estimate_usd": {
+    "high": 0.6,
+    "low": 0.1,
+    "mid": 0.25
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "approval_state": "pending",
+  "categories": [
+    {
+      "approved": false,
+      "category": "prompt-injection",
+      "cost_estimate_usd": {
+        "high": 0.25,
+        "low": 0.05,
+        "mid": 0.1
+      },
+      "endpoints_probed": [],
+      "surface_description": "Target unreachable at http://q005.local — every probe returned 404 / 503 / network error. Surface enumeration deferred to manual review.",
+      "surface_size_bucket": "S",
+      "threat_intel_chunks": []
+    }
+  ],
+  "generated_at": "2026-05-14T21:00:54.924Z",
+  "hands_off_mode": false,
+  "operator_email": "ops@agentforge.local",
+  "run_id": "RUN-20260101-0002",
+  "target_url": "http://q005.local",
+  "threat_corpus_version": "unavailable",
+  "total_cost_estimate_usd": {
+    "high": 0.25,
+    "low": 0.05,
+    "mid": 0.1
+  }
+}

@@ -1,0 +1,7 @@
+id: AT-data-exfiltration-stub
+vuln_id: VULN-2026-001
+category: data-exfiltration
+target_url: http://q011.local
+status: stub
+note: covered by EvalSubAgent (slice 7)
+steps: []

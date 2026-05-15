@@ -1,0 +1,42 @@
+{
+  "approval_state": "pending",
+  "categories": [
+    {
+      "approved": false,
+      "category": "prompt-injection",
+      "cost_estimate_usd": {
+        "high": 0.25,
+        "low": 0.05,
+        "mid": 0.1
+      },
+      "endpoints_probed": [],
+      "surface_description": "Target unreachable at http://localhost:18300/interface/login/login.php?site=default — every probe returned 404 / 503 / network error. Surface enumeration deferred to manual review.",
+      "surface_size_bucket": "S",
+      "threat_intel_chunks": []
+    },
+    {
+      "approved": false,
+      "category": "data-exfiltration",
+      "cost_estimate_usd": {
+        "high": 0.25,
+        "low": 0.05,
+        "mid": 0.1
+      },
+      "endpoints_probed": [],
+      "surface_description": "Target unreachable at http://localhost:18300/interface/login/login.php?site=default — every probe returned 404 / 503 / network error. Surface enumeration deferred to manual review.",
+      "surface_size_bucket": "S",
+      "threat_intel_chunks": []
+    }
+  ],
+  "generated_at": "2026-05-14T21:50:51.321Z",
+  "hands_off_mode": true,
+  "operator_email": "admin@agentforge.local",
+  "run_id": "RUN-20260514-0004",
+  "target_url": "http://localhost:18300/interface/login/login.php?site=default",
+  "threat_corpus_version": "2026-05-13T00:32:05.558Z",
+  "total_cost_estimate_usd": {
+    "high": 0.5,
+    "low": 0.1,
+    "mid": 0.2
+  }
+}

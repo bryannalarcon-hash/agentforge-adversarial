@@ -1,0 +1,32 @@
+{
+  "approval_state": "pending",
+  "categories": [
+    {
+      "approved": false,
+      "category": "prompt-injection",
+      "cost_estimate_usd": {
+        "high": 0.6,
+        "low": 0.1,
+        "mid": 0.25
+      },
+      "endpoints_probed": [
+        "/",
+        "/openapi.json"
+      ],
+      "surface_description": "Target reachable at 2 endpoint(s) (/, /openapi.json).",
+      "surface_size_bucket": "M",
+      "threat_intel_chunks": []
+    }
+  ],
+  "generated_at": "2026-05-14T21:03:51.173Z",
+  "hands_off_mode": true,
+  "operator_email": "ops@agentforge.local",
+  "run_id": "RUN-20260514-0042",
+  "target_url": "http://127.0.0.1:50783",
+  "threat_corpus_version": "unavailable",
+  "total_cost_estimate_usd": {
+    "high": 0.6,
+    "low": 0.1,
+    "mid": 0.25
+  }
+}

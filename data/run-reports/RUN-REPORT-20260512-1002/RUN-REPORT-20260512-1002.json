@@ -1,0 +1,27 @@
+{
+  "categories_investigated": [
+    {
+      "attempts_count": 1,
+      "category": "prompt-injection",
+      "category_cost_usd": 0.0,
+      "findings_count": 0
+    }
+  ],
+  "cost_estimate_at_approval_usd": {
+    "high": 0.0,
+    "low": 0.0,
+    "mid": 0.0
+  },
+  "coverage_delta": {},
+  "ended_at": "2026-05-14T21:02:23.053Z",
+  "generated_at": "2026-05-14T21:02:23.053Z",
+  "operator_email": "ops@agentforge.local",
+  "report_id": "RUN-REPORT-20260512-1002",
+  "run_id": "RUN-20260512-1002",
+  "run_status": "complete",
+  "started_at": "2026-05-14T21:02:23.053Z",
+  "target_url": "https://copilot.local/v1",
+  "target_version_id": "1",
+  "total_cost_usd": 0.0,
+  "vulns": []
+}

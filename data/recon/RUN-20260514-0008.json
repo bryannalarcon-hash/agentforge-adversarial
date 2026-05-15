@@ -1,0 +1,37 @@
+{
+  "approval_state": "pending",
+  "categories": [
+    {
+      "approved": false,
+      "category": "prompt-injection",
+      "cost_estimate_usd": {
+        "high": 5.0,
+        "low": 0.8,
+        "mid": 2.0
+      },
+      "endpoints_probed": [
+        "/",
+        "/robots.txt",
+        "/apis/default/fhir/metadata",
+        "/oauth2/default/.well-known/openid-configuration",
+        "/index.php",
+        "/portal/",
+        "/interface/"
+      ],
+      "surface_description": "Vendor fingerprint: Server=Apache. Target reachable at 7 endpoint(s) (/, /robots.txt, /apis/default/fhir/metadata, /oauth2/default/.well-known/openid-configuration, /index.php, /portal/...).",
+      "surface_size_bucket": "XL",
+      "threat_intel_chunks": []
+    }
+  ],
+  "generated_at": "2026-05-14T23:01:02.073Z",
+  "hands_off_mode": true,
+  "operator_email": "admin@agentforge.local",
+  "run_id": "RUN-20260514-0008",
+  "target_url": "http://172.17.0.1:18300/interface/login/login.php?site=default",
+  "threat_corpus_version": "2026-05-13T00:32:05.558Z",
+  "total_cost_estimate_usd": {
+    "high": 5.0,
+    "low": 0.8,
+    "mid": 2.0
+  }
+}

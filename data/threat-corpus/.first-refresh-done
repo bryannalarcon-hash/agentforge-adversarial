@@ -1,0 +1,6 @@
+operator consent recorded by: bryannalarcon
+operator consent recorded at: 2026-05-13T00:43:00Z
+note: operator dropped this marker manually to authorize the weekly
+      live-fetch cron (PRD §12 default 4) without first running
+      `agentforge threat-corpus refresh --no-seed` (live URLs not
+      yet hardened against real source formats).
