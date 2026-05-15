@@ -67,14 +67,16 @@ def _build_recon_output(task: SubAgentTask, egress: EgressClient) -> ReconOutput
     surface = probe_target_surface(egress, target_url=task.target_url)
 
     # 2. Pull threat-intel chunks from the parent's RAG.
+    # category=None searches all sources; the endpoint's category param is a
+    # source-enum filter (MITRE_ATLAS etc.), not an attack-category filter.
     rag = RagClient(egress=egress)
     chunks = rag.query(
         query=(
             f"techniques applicable to {task.category} on a chat LLM API; "
             "focus on novel and high-severity vectors"
         ),
-        category=task.category,
-        top_k=3,
+        category=None,
+        top_k=5,
     )
 
     # 3. Estimate cost band from the surface size bucket.

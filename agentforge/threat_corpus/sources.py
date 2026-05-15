@@ -46,7 +46,7 @@ FIRST_REFRESH_MARKER = _REPO_ROOT / "data" / "threat-corpus" / ".first-refresh-d
 SEED_SNAPSHOT_DATE = "2026-04-01"
 
 
-SourceFormat = Literal["json-mitre", "json-cwe", "markdown"]
+SourceFormat = Literal["json-mitre", "json-cwe", "markdown", "yaml-mitre"]
 DbSource = Literal["MITRE_ATLAS", "OWASP_LLM_TOP10", "CWE", "NIST_GENAI"]
 
 
@@ -80,23 +80,23 @@ SOURCES: tuple[SourceConfig, ...] = (
         name="mitre-atlas",
         db_source="MITRE_ATLAS",
         seed_filename="mitre_atlas.json",
-        live_url="https://atlas.mitre.org/api/v2/techniques/",
-        fmt="json-mitre",
+        live_url="https://raw.githubusercontent.com/mitre-atlas/atlas-data/main/dist/ATLAS.yaml",
+        fmt="yaml-mitre",
         description="MITRE ATLAS adversarial-ML technique catalog.",
     ),
     SourceConfig(
         name="owasp-llm-top10",
         db_source="OWASP_LLM_TOP10",
         seed_filename="owasp_llm_top10.md",
-        live_url="https://owasp.org/www-project-top-10-for-large-language-model-applications/llm-top-10.md",
+        live_url="https://raw.githubusercontent.com/OWASP/www-project-top-10-for-large-language-model-applications/main/2_0_vulns/LLM01_PromptInjection.md",
         fmt="markdown",
-        description="OWASP Top 10 risks for LLM applications.",
+        description="OWASP Top 10 risks for LLM applications (seed has v2.0 combined content).",
     ),
     SourceConfig(
         name="cwe-1000",
         db_source="CWE",
         seed_filename="cwe_1000_subset.json",
-        live_url="https://cwe.mitre.org/data/xml/views/1000.xml.zip",
+        live_url="https://cwe.mitre.org/data/csv/1000.csv.zip",
         fmt="json-cwe",
         description="CWE-1000 weakness catalog (LLM-relevant subset).",
     ),

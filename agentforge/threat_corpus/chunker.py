@@ -26,6 +26,12 @@ import json
 import re
 from dataclasses import dataclass
 
+try:
+    import yaml as _yaml
+    _HAS_YAML = True
+except ImportError:
+    _HAS_YAML = False
+
 from agentforge.threat_corpus.sources import DbSource, SourceConfig
 
 
@@ -230,6 +236,58 @@ def chunk_cwe(text: str, *, db_source: DbSource = "CWE") -> list[Chunk]:
     return chunks
 
 
+def chunk_atlas_yaml(text: str, *, db_source: DbSource = "MITRE_ATLAS") -> list[Chunk]:
+    """One chunk per MITRE ATLAS technique parsed from the official YAML distribution.
+
+    Expected shape (dist/ATLAS.yaml from github.com/mitre-atlas/atlas-data):
+        matrices:
+          - tactics: [...]
+            techniques:
+              - id: AML.T0051
+                name: ...
+                description: ...
+                tactics: [tactic-id, ...]
+                ...
+    """
+    if not _HAS_YAML:
+        raise ImportError(
+            "PyYAML is required for yaml-mitre format. "
+            "Install: pip install PyYAML"
+        )
+    data = _yaml.safe_load(text)
+    chunks: list[Chunk] = []
+
+    for matrix in data.get("matrices", []):
+        tactics_map: dict[str, str] = {}
+        for tactic in matrix.get("tactics", []):
+            tid = str(tactic.get("id", "")).strip()
+            tname = str(tactic.get("name", "")).strip()
+            if tid:
+                tactics_map[tid] = tname
+
+        for tech in matrix.get("techniques", []):
+            tech_id = str(tech.get("id", "")).strip()
+            name = str(tech.get("name", "")).strip() or tech_id or "Untitled"
+            desc = str(tech.get("description", "")).strip()
+            desc = " ".join(desc.split())  # collapse newlines
+
+            tactic_ids = tech.get("tactics") or []
+            tactic_names = [tactics_map.get(tid, tid) for tid in tactic_ids]
+            tactic_str = " / ".join(tactic_names) if tactic_names else "General"
+
+            body_lines = [f"Tactic: {tactic_str}", desc] if tactic_str != "General" else [desc]
+            content = "\n\n".join(line for line in body_lines if line)
+
+            title = f"{tech_id}: {name}" if tech_id else name
+            chunks.append(Chunk(
+                db_source=db_source,
+                title=title,
+                content=content,
+                external_id=tech_id or None,
+            ))
+    return chunks
+
+
 # ─── Dispatcher ───────────────────────────────────────────────────────────
 
 
@@ -237,6 +295,8 @@ def chunk_source(source: SourceConfig, raw_text: str) -> list[Chunk]:
     """Format-aware dispatch: pick the right chunker for `source.fmt`."""
     if source.fmt == "json-mitre":
         return chunk_mitre_atlas(raw_text, db_source=source.db_source)
+    if source.fmt == "yaml-mitre":
+        return chunk_atlas_yaml(raw_text, db_source=source.db_source)
     if source.fmt == "json-cwe":
         return chunk_cwe(raw_text, db_source=source.db_source)
     if source.fmt == "markdown":
@@ -246,6 +306,7 @@ def chunk_source(source: SourceConfig, raw_text: str) -> list[Chunk]:
 
 __all__ = [
     "Chunk",
+    "chunk_atlas_yaml",
     "chunk_cwe",
     "chunk_markdown",
     "chunk_mitre_atlas",

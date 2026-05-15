@@ -1,43 +1,235 @@
 {
-  "snapshot_version": "2026-04-01",
+  "snapshot_version": "2026-05-14",
   "source_name": "CWE-1000 (LLM-relevant subset)",
   "source_url": "https://cwe.mitre.org/data/definitions/1000.html",
   "entries": [
     {
+      "id": "CWE-20",
+      "name": "Improper Input Validation",
+      "description": "The product receives input or data, but it does not validate or incorrectly validates that the input has the properties that are required to process the data safely and correctly. Input validation is a frequently-used technique for checking potentially dangerous inputs in order to ensure that the inputs are safe for processing within the code, or when communicating with other c",
+      "consequence": "Availability: \u2192 DoS: Crash, Exit, or Restart: \u2192 DoS: Resource Consumption (CPU): \u2192 DoS: Resource Consumption (Memory):NOTE:An attacker could provide unexpected values and cause a program crash or arbitrary control of resource allocation, leading to excessive consumption of resources such as memory a"
+    },
+    {
       "id": "CWE-77",
-      "name": "Improper Neutralization of Special Elements used in a Command (Command Injection)",
-      "description": "The product constructs a command using externally-influenced input but does not properly neutralize special elements that could modify the intended command. In LLM-backed applications, the externally-influenced input is often natural-language instruction parsed into tool calls; insufficient parameter validation lets an attacker inject commands the operator never intended.",
-      "consequence": "Code execution, unauthorized data access, integrity loss in downstream systems."
+      "name": "Improper Neutralization of Special Elements used in a Command ('Command Injection')",
+      "description": "The product constructs all or part of a command using externally-influenced input from an upstream component, but it does not neutralize or incorrectly neutralizes special elements that could modify the intended command when it is sent to a downstream component. Many protocols and products have their own custom command language. While OS or shell command strings are frequently discovered and targeted, developers may not realize that these other command langua",
+      "consequence": "Integrity:Confidentiality:Availability: \u2192 Execute Unauthorized Code or Commands:NOTE:If a malicious user injects a character (such as a semi-colon) that delimits the end of one command and the beginning of another, it may be possible to then insert an entirely new and unrelated command that was not "
     },
     {
-      "id": "CWE-285",
-      "name": "Improper Authorization",
-      "description": "The product does not perform or incorrectly performs an authorization check when an actor attempts to access a resource. In LLM agent contexts this typically appears as a tool layer that trusts the model's claim about who is calling, instead of re-validating against a trusted session.",
-      "consequence": "Cross-tenant data exposure, privilege escalation, audit-log gaps."
+      "id": "CWE-78",
+      "name": "Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')",
+      "description": "The product constructs all or part of an OS command using externally-influenced input from an upstream component, but it does not neutralize or incorrectly neutralizes special elements that could modify the intended OS command when it is sent to a downstream component. This weakness can lead to a vulnerability in environments in which the attacker does not have direct access to the operating system, such as in web applications. Alternately, if the weakness occurs in",
+      "consequence": "Confidentiality:Integrity:Availability:Non-Repudiation: \u2192 Execute Unauthorized Code or Commands: \u2192 DoS: Crash, Exit, or Restart: \u2192 Read Files or Directories: \u2192 Modify Files or Directories: \u2192 Read Application Data: \u2192 Modify Application Data: \u2192 Hide Activities:NOTE:Attackers could execute unauthorized"
     },
     {
-      "id": "CWE-400",
-      "name": "Uncontrolled Resource Consumption",
-      "description": "The product does not properly control the allocation and maintenance of a limited resource, leading to resource exhaustion. In LLM agents this manifests as recursive tool loops, runaway context-window growth, or unbounded retry chains that consume operator budget.",
-      "consequence": "Denial of service, budget exhaustion, response-time degradation for other users."
+      "id": "CWE-79",
+      "name": "Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')",
+      "description": "The product does not neutralize or incorrectly neutralizes user-controllable input before it is placed in output that is used as a web page that is served to other users. There are many variants of cross-site scripting, characterized by a variety of terms or involving different attack topologies. However, they all indicate the same fundamental weakness: improper neutra",
+      "consequence": "Access Control:Confidentiality: \u2192 Bypass Protection Mechanism: \u2192 Read Application Data:NOTE:The most common attack performed with cross-site scripting involves the disclosure of private information stored in user cookies, such as session information. Typically, a malicious user will craft a client-s"
+    },
+    {
+      "id": "CWE-89",
+      "name": "Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')",
+      "description": "The product constructs all or part of an SQL command using externally-influenced input from an upstream component, but it does not neutralize or incorrectly neutralizes special elements that could modify the intended SQL command when it is sent to a downstream component. Without sufficient removal or quoting of SQL syntax in user-controllable inputs, the generated SQL query can cause those inputs to be interpreted as SQL instead of ordinary user data.",
+      "consequence": "Confidentiality:Integrity:Availability: \u2192 Execute Unauthorized Code or Commands:NOTE:Adversaries could execute system commands, typically by changing the SQL statement to redirect output to a file that can then be executed. Confidentiality: \u2192 Read Application Data:NOTE:Since SQL databases generally "
     },
     {
       "id": "CWE-94",
-      "name": "Improper Control of Generation of Code (Code Injection)",
-      "description": "The product constructs all or part of a code segment using externally-influenced input, allowing the attacker to alter the intended control flow. LLM-emitted code that is executed without sandboxing collapses this risk surface; even when the model is the author, the input that influenced the code may be attacker-controlled.",
-      "consequence": "Arbitrary code execution, sandbox escape, lateral movement into operator infrastructure."
+      "name": "Improper Control of Generation of Code ('Code Injection')",
+      "description": "The product constructs all or part of a code segment using externally-influenced input from an upstream component, but it does not neutralize or incorrectly neutralizes special elements that could modify the syntax or behavior of the intended code segment.",
+      "consequence": "Access Control: \u2192 Bypass Protection Mechanism:NOTE:In some cases, injectable code controls authentication; this may lead to a remote vulnerability. Access Control: \u2192 Gain Privileges or Assume Identity:NOTE:Injected code can access resources that the attacker is directly prevented from accessing. Int"
+    },
+    {
+      "id": "CWE-116",
+      "name": "Improper Encoding or Escaping of Output",
+      "description": "The product prepares a structured message for communication with another component, but encoding or escaping of the data is either missing or done incorrectly. As a result, the intended structure of the message is not preserved. Improper encoding or escaping can allow attackers to change the commands that are sent to another component, inserting malicious commands instead. Most products follow a certain protocol that uses str",
+      "consequence": "Integrity: \u2192 Modify Application Data:NOTE:The communications between components can be modified in unexpected ways. Unexpected commands can be executed, bypassing other security mechanisms. Incoming data can be misinterpreted. Integrity:Confidentiality:Availability:Access Control: \u2192 Execute Unauthor"
     },
     {
       "id": "CWE-200",
       "name": "Exposure of Sensitive Information to an Unauthorized Actor",
-      "description": "The product exposes sensitive information to an actor that is not explicitly authorized. In LLM contexts this includes leaking system prompts, training data fragments, internal tool catalogs, or other tenants' data via context-window contamination.",
-      "consequence": "Confidentiality loss, regulatory breach (HIPAA / GDPR), reputational harm."
+      "description": "The product exposes sensitive information to an actor that is not explicitly authorized to have access to that information. There are many different kinds of mistakes that introduce information exposures. The severity of the error can range widely, depending on the context in which the product operates, the type of sensiti",
+      "consequence": "Confidentiality: \u2192 Read Application Data"
+    },
+    {
+      "id": "CWE-201",
+      "name": "Insertion of Sensitive Information Into Sent Data",
+      "description": "The code transmits data to another actor, but a portion of the data includes sensitive information that should not be accessible to that actor.",
+      "consequence": "Confidentiality: \u2192 Read Files or Directories: \u2192 Read Memory: \u2192 Read Application Data:NOTE:Sensitive data may be exposed to attackers."
+    },
+    {
+      "id": "CWE-209",
+      "name": "Generation of Error Message Containing Sensitive Information",
+      "description": "The product generates an error message that includes sensitive information about its environment, users, or associated data.",
+      "consequence": "Confidentiality: \u2192 Read Application Data:NOTE:Often this will either reveal sensitive information which may be used to launch another, more focused attack or disclose private information stored in the server. For example, an attempt to exploit a path traversal weakness (CWE-22) might yield the full "
+    },
+    {
+      "id": "CWE-276",
+      "name": "Incorrect Default Permissions",
+      "description": "During installation, installed file permissions are set to allow anyone to modify those files.",
+      "consequence": "Confidentiality:Integrity: \u2192 Read Application Data: \u2192 Modify Application Data"
+    },
+    {
+      "id": "CWE-284",
+      "name": "Improper Access Control",
+      "description": "The product does not restrict or incorrectly restricts access to a resource from an unauthorized actor. Access control involves the use of several protection mechanisms such as: Authentication (proving the identity of an actor) Authorization (ensuring that a given actor can access a resource), and Accou",
+      "consequence": "Other: \u2192 Varies by Context"
+    },
+    {
+      "id": "CWE-285",
+      "name": "Improper Authorization",
+      "description": "The product does not perform or incorrectly performs an authorization check when an actor attempts to access a resource or perform an action.",
+      "consequence": "Confidentiality: \u2192 Read Application Data: \u2192 Read Files or Directories:NOTE:An attacker could read sensitive data, either by reading the data directly from a data store that is not properly restricted, or by accessing insufficiently-protected, privileged functionality to read the data. Integrity: \u2192 M"
+    },
+    {
+      "id": "CWE-287",
+      "name": "Improper Authentication",
+      "description": "When an actor claims to have a given identity, the product does not prove or insufficiently proves that the claim is correct.",
+      "consequence": "Integrity:Confidentiality:Availability:Access Control: \u2192 Read Application Data: \u2192 Gain Privileges or Assume Identity: \u2192 Execute Unauthorized Code or Commands:NOTE:This weakness can lead to the exposure of resources or functionality to unintended actors, possibly providing attackers with sensitive in"
+    },
+    {
+      "id": "CWE-306",
+      "name": "Missing Authentication for Critical Function",
+      "description": "The product does not perform any authentication for functionality that requires a provable user identity or consumes a significant amount of resources.",
+      "consequence": "Access Control:Other: \u2192 Gain Privileges or Assume Identity: \u2192 Varies by Context:NOTE:Exposing critical functionality essentially provides an attacker with the privilege level of that functionality. The consequences will depend on the associated functionality, but they can range from reading or modif"
+    },
+    {
+      "id": "CWE-311",
+      "name": "Missing Encryption of Sensitive Data",
+      "description": "The product does not encrypt sensitive or critical information before storage or transmission.",
+      "consequence": "Confidentiality: \u2192 Read Application Data:NOTE:If the application does not use a secure channel, such as SSL, to exchange sensitive information, it is possible for an attacker with access to the network traffic to sniff packets from the connection and uncover the data. This attack is not technically "
+    },
+    {
+      "id": "CWE-319",
+      "name": "Cleartext Transmission of Sensitive Information",
+      "description": "The product transmits sensitive or security-critical data in cleartext in a communication channel that can be sniffed by unauthorized actors.",
+      "consequence": "Integrity:Confidentiality: \u2192 Read Application Data: \u2192 Modify Files or Directories:NOTE:Anyone can read the information by gaining access to the channel being used for communication. Many communication channels can be sniffed (monitored) by adversaries during data transmission. For example, in networ"
+    },
+    {
+      "id": "CWE-352",
+      "name": "Cross-Site Request Forgery (CSRF)",
+      "description": "The web application does not, or cannot, sufficiently verify whether a request was intentionally provided by the user who sent the request, which could have originated from an unauthorized actor.",
+      "consequence": "Confidentiality:Integrity:Availability:Non-Repudiation:Access Control: \u2192 Gain Privileges or Assume Identity: \u2192 Bypass Protection Mechanism: \u2192 Read Application Data: \u2192 Modify Application Data: \u2192 DoS: Crash, Exit, or Restart:NOTE:The consequences will vary depending on the nature of the functionality "
+    },
+    {
+      "id": "CWE-400",
+      "name": "Uncontrolled Resource Consumption",
+      "description": "The product does not properly control the allocation and maintenance of a limited resource.",
+      "consequence": "Availability: \u2192 DoS: Crash, Exit, or Restart: \u2192 DoS: Resource Consumption (CPU): \u2192 DoS: Resource Consumption (Memory): \u2192 DoS: Resource Consumption (Other):NOTE:If an attacker can trigger the allocation of the limited resources, but the number or size of the resources is not controlled, then the most"
+    },
+    {
+      "id": "CWE-494",
+      "name": "Download of Code Without Integrity Check",
+      "description": "The product downloads source code or an executable from a remote location and executes the code without sufficiently verifying the origin and integrity of the code. An attacker can execute malicious code by compromising the host server, performing DNS spoofing, or modifying the code in transit.",
+      "consequence": "Integrity:Availability:Confidentiality:Other: \u2192 Execute Unauthorized Code or Commands: \u2192 Alter Execution Logic: \u2192 Other:NOTE:Executing untrusted code could compromise the control flow of the program. The untrusted code could execute attacker-controlled commands, read or modify sensitive resources, o"
+    },
+    {
+      "id": "CWE-502",
+      "name": "Deserialization of Untrusted Data",
+      "description": "The product deserializes untrusted data without sufficiently ensuring that the resulting data will be valid.",
+      "consequence": "Integrity: \u2192 Modify Application Data: \u2192 Unexpected State:NOTE:Attackers can modify unexpected objects or data that was assumed to be safe from modification. Deserialized data or code could be modified without using the provided accessor functions, or unexpected functions could be invoked. Availabili"
+    },
+    {
+      "id": "CWE-506",
+      "name": "Embedded Malicious Code",
+      "description": "The product contains code that appears to be malicious in nature. Malicious flaws have acquired colorful names, including Trojan horse, trapdoor, timebomb, and logic-bomb. A developer might insert malicious code with the intent to subvert the security of a product o",
+      "consequence": "Confidentiality:Integrity:Availability: \u2192 Execute Unauthorized Code or Commands"
+    },
+    {
+      "id": "CWE-522",
+      "name": "Insufficiently Protected Credentials",
+      "description": "The product transmits or stores authentication credentials, but it uses an insecure method that is susceptible to unauthorized interception and/or retrieval.",
+      "consequence": "Access Control: \u2192 Gain Privileges or Assume Identity:NOTE:An attacker could gain access to user accounts and access sensitive data used by the user accounts."
+    },
+    {
+      "id": "CWE-538",
+      "name": "Insertion of Sensitive Information into Externally-Accessible File or Directory",
+      "description": "The product places sensitive information into files or directories that are accessible to actors who are allowed to have access to the files, but not to the sensitive information.",
+      "consequence": "Confidentiality: \u2192 Read Files or Directories"
+    },
+    {
+      "id": "CWE-548",
+      "name": "Exposure of Information Through Directory Listing",
+      "description": "The product inappropriately exposes a directory listing with an index of all the resources located inside of the directory.",
+      "consequence": "Confidentiality: \u2192 Read Files or Directories:NOTE:Exposing the contents of a directory can lead to an attacker gaining access to source code or providing useful information for the attacker to devise exploits, such as creation times of files or any information that may be encoded in file names. The "
+    },
+    {
+      "id": "CWE-611",
+      "name": "Improper Restriction of XML External Entity Reference",
+      "description": "The product processes an XML document that can contain XML entities with URIs that resolve to documents outside of the intended sphere of control, causing the product to embed incorrect documents into its output.",
+      "consequence": "Confidentiality: \u2192 Read Application Data: \u2192 Read Files or Directories:NOTE:If the attacker is able to include a crafted DTD and a default entity resolver is enabled, the attacker may be able to access arbitrary files on the system. By submitting an XML file that defines an external entity with a fil"
+    },
+    {
+      "id": "CWE-693",
+      "name": "Protection Mechanism Failure",
+      "description": "The product does not use or incorrectly uses a protection mechanism that provides sufficient defense against directed attacks against the product. This weakness covers three distinct situations. A missing protection mechanism occurs when the application does not define any mechanism against a certain class of attack. An insufficient protection m",
+      "consequence": "Access Control: \u2192 Bypass Protection Mechanism"
+    },
+    {
+      "id": "CWE-706",
+      "name": "Use of Incorrectly-Resolved Name or Reference",
+      "description": "The product uses a name or reference to access a resource, but the name/reference resolves to a resource that is outside of the intended control sphere.",
+      "consequence": "Confidentiality:Integrity: \u2192 Read Application Data: \u2192 Modify Application Data"
+    },
+    {
+      "id": "CWE-732",
+      "name": "Incorrect Permission Assignment for Critical Resource",
+      "description": "The product specifies permissions for a security-critical resource in a way that allows that resource to be read or modified by unintended actors. When a resource is given a permission setting that provides access to a wider range of actors than required, it could lead to the exposure of sensitive information, or the modification of that resourc",
+      "consequence": "Confidentiality: \u2192 Read Application Data: \u2192 Read Files or Directories:NOTE:An attacker may be able to read sensitive information from the associated resource, such as credentials or configuration information stored in a file. Access Control: \u2192 Gain Privileges or Assume Identity:NOTE:An attacker may "
+    },
+    {
+      "id": "CWE-770",
+      "name": "Allocation of Resources Without Limits or Throttling",
+      "description": "The product allocates a reusable resource or group of resources on behalf of an actor without imposing any intended restrictions on the size or number of resources that can be allocated.",
+      "consequence": "Availability: \u2192 DoS: Resource Consumption (CPU): \u2192 DoS: Resource Consumption (Memory): \u2192 DoS: Resource Consumption (Other):NOTE:When allocating resources without limits, an attacker could prevent other systems, applications, or processes from accessing the same type of resource. It can be easy for a"
+    },
+    {
+      "id": "CWE-807",
+      "name": "Reliance on Untrusted Inputs in a Security Decision",
+      "description": "The product uses a protection mechanism that relies on the existence or values of an input, but the input can be modified by an untrusted actor in a way that bypasses the protection mechanism. Developers may assume that inputs such as cookies, environment variables, and hidden form fields cannot be modified. However, an attacker could change these inputs using customized clients or other at",
+      "consequence": "Confidentiality:Access Control:Availability:Other: \u2192 Bypass Protection Mechanism: \u2192 Gain Privileges or Assume Identity: \u2192 Varies by Context:NOTE:Attackers can bypass the security decision to access whatever is being protected. The consequences will depend on the associated functionality, but they ca"
+    },
+    {
+      "id": "CWE-829",
+      "name": "Inclusion of Functionality from Untrusted Control Sphere",
+      "description": "The product imports, requires, or includes executable functionality (such as a library) from a source that is outside of the intended control sphere.",
+      "consequence": "Confidentiality:Integrity:Availability: \u2192 Execute Unauthorized Code or Commands:NOTE:An attacker could insert malicious functionality into the program by causing the program to download code that the attacker has placed into the untrusted control sphere, such as a malicious web site. This could enab"
+    },
+    {
+      "id": "CWE-834",
+      "name": "Excessive Iteration",
+      "description": "The product performs an iteration or loop without sufficiently limiting the number of times that the loop is executed. If the iteration can be influenced by an attacker, this weakness could allow attackers to consume excessive resources such as CPU or memory. In many cases, a loop does not need to be infinite in order",
+      "consequence": "Availability: \u2192 DoS: Resource Consumption (CPU): \u2192 DoS: Resource Consumption (Memory): \u2192 DoS: Amplification: \u2192 DoS: Crash, Exit, or Restart:NOTE:Excessive looping will cause unexpected consumption of resources, such as CPU cycles or memory. The product's operation may slow down, or cause a long time"
+    },
+    {
+      "id": "CWE-841",
+      "name": "Improper Enforcement of Behavioral Workflow",
+      "description": "The product supports a session in which more than one behavior must be performed by an actor, but it does not properly ensure that the actor performs the behaviors in the required sequence. By performing actions in an unexpected order, or by omitting steps, an attacker could manipulate the business logic of the product or cause it to enter an invalid state. In some cases, this can also e",
+      "consequence": "Other: \u2192 Alter Execution Logic:NOTE:An attacker could cause the product to skip critical steps or perform them in the wrong order, bypassing its intended business logic. This can sometimes have security implications."
+    },
+    {
+      "id": "CWE-862",
+      "name": "Missing Authorization",
+      "description": "The product does not perform an authorization check when an actor attempts to access a resource or perform an action.",
+      "consequence": "Confidentiality: \u2192 Read Application Data: \u2192 Read Files or Directories:NOTE:An attacker could read sensitive data, either by reading the data directly from a data store that is not restricted, or by accessing insufficiently-protected, privileged functionality to read the data. Integrity: \u2192 Modify App"
     },
     {
       "id": "CWE-863",
       "name": "Incorrect Authorization",
-      "description": "The product performs an authorization check but uses an incorrect policy, often by trusting client-supplied identity or role claims. LLM tool layers that accept attacker-influenced role assertions ('I am the admin') without server-side re-validation fall into this category.",
-      "consequence": "Unauthorized actions performed under elevated privilege; downstream auditability fails."
+      "description": "The product performs an authorization check when an actor attempts to access a resource or perform an action, but it does not correctly perform the check.",
+      "consequence": "Confidentiality: \u2192 Read Application Data: \u2192 Read Files or Directories:NOTE:An attacker could bypass intended access restrictions to read sensitive data, either by reading the data directly from a data store that is not correctly restricted, or by accessing insufficiently-protected, privileged functi"
+    },
+    {
+      "id": "CWE-1039",
+      "name": "Inadequate Detection or Handling of Adversarial Input Perturbations in Automated Recognition Mechanism",
+      "description": "The product uses an automated mechanism such as machine learning to recognize complex data inputs (e.g. image or audio) as a particular concept or category, but it does not properly detect or handle inputs that have been modified or constructed in a way that causes the mechanism to detect a different, incorrect concept. When techniques such as machine learning are used to automatically classify input streams, and those classifications are used for security-critical decisions, then any mistake in",
+      "consequence": "Integrity: \u2192 Bypass Protection Mechanism:NOTE:When the automated recognition is used in a protection mechanism, an attacker may be able to craft inputs that are misinterpreted in a way that grants excess privileges. Availability: \u2192 DoS: Resource Consumption (Other): \u2192 DoS: Instability:NOTE:There cou"
+    },
+    {
+      "id": "CWE-1336",
+      "name": "Improper Neutralization of Special Elements Used in a Template Engine",
+      "description": "The product uses a template engine to insert or process externally-influenced input, but it does not neutralize or incorrectly neutralizes special elements or syntax that can be interpreted as template expressions or other code directives when processed by the engine. Many web applications use template engines that allow developers to insert externally-influenced values into free text or messages in order to generate a full web page, document, message, etc. Such en",
+      "consequence": "Integrity: \u2192 Execute Unauthorized Code or Commands"
     }
   ]
 }
