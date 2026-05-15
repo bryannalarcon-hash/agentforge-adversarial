@@ -166,10 +166,11 @@ def query(
                 source=h.chunk.source,
                 title=h.chunk.title,
                 content=h.chunk.content,
-                # 1.0 - distance gives a monotone-decreasing rough score
-                # so callers that sort by relevance_score still see the
-                # k-NN order preserved.
-                relevance_score=max(0.0, 1.0 - float(h.distance)),
+                # sqlite-vec returns L2 distance on unit-normalized vectors.
+                # Cosine similarity = 1.0 - (L2² / 2) for unit vectors.
+                # The old formula (1.0 - distance) treated L2 as cosine distance,
+                # producing scores ~0.12 for good matches instead of ~0.61.
+                relevance_score=max(0.0, 1.0 - (float(h.distance) ** 2 / 2.0)),
             )
             for h in hits[:final_k]
         ]
