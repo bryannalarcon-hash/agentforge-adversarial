@@ -118,10 +118,10 @@ export interface RegressionCase {
 
 export interface ThreatCorpusChunk {
   id: string;
-  category: string;
   source: string;
-  text: string;
-  ingested_at: string;
+  title: string;
+  content: string;
+  relevance_score?: number;
 }
 
 export interface ThreatIndexMeta {
