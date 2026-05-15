@@ -222,11 +222,25 @@ def dispatch_container_subprocess(task: ContainerTask) -> ContainerResult:
             )
 
     if invocation_id is not None:
+        # When the container failed without a parseable JSON payload, the
+        # output_json column would be NULL — leaving the operator with no
+        # forensic trail. Stamp a tiny debug envelope carrying the exit
+        # code + stderr tail so failures stay debuggable from the API.
+        finish_output: dict[str, Any] | None = result.output
+        if finish_output is None and result.status != "complete":
+            stderr_tail = (result.stderr or "")[-4000:]
+            stdout_tail = (result.stdout or "")[-1500:]
+            finish_output = {
+                "_dispatcher_failure_envelope": True,
+                "exit_code": result.exit_code,
+                "stderr_tail": stderr_tail,
+                "stdout_tail": stdout_tail,
+            }
         try:
             repo.finish(
                 invocation_id,
                 status=result.status,
-                output=result.output,
+                output=finish_output,
                 # Q-034: stamp the dispatch backend + Docker container id
                 # (NULL for in-process; populated from `--cidfile` for docker).
                 backend=result.backend,
