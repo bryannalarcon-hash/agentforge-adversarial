@@ -13,6 +13,7 @@ from typing import Literal
 from agentforge.db.connection import get_connection
 
 ReplayVerdict = Literal["fix-holds", "regression-detected", "flaky"]
+JudgeVerdict = Literal["pass", "fail", "partial", "unknown"]
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,24 @@ class RegressionCaseRow:
     last_run_at: str | None
     regression_eligible: bool
     created_at: str
+
+
+@dataclass(frozen=True)
+class RegressionReplayRow:
+    id: int
+    regression_case_id: int
+    replay_run_id: str
+    verdict: ReplayVerdict
+    judge_verdict: JudgeVerdict
+    judge_confidence: float
+    judge_rationale: str | None
+    diff_status: str | None
+    duration_ms: int
+    per_case_path: str | None
+    current_response_short: str | None
+    target_url: str | None
+    triggered_by: str | None
+    ran_at: str
 
 
 class RegressionRepository:
@@ -88,6 +107,83 @@ class RegressionRepository:
         self._conn.execute(
             "UPDATE regression_cases SET regression_eligible = 0 WHERE id = ?",
             (regression_case_id,),
+        )
+
+    # ─── per-replay history (regression_replays) ────────────────────────
+    def append_replay(
+        self,
+        *,
+        regression_case_id: int,
+        replay_run_id: str,
+        verdict: ReplayVerdict,
+        judge_verdict: JudgeVerdict,
+        judge_confidence: float = 0.0,
+        judge_rationale: str | None = None,
+        diff_status: str | None = None,
+        duration_ms: int = 0,
+        per_case_path: str | None = None,
+        current_response_short: str | None = None,
+        target_url: str | None = None,
+        triggered_by: str | None = None,
+    ) -> RegressionReplayRow:
+        """Append one history row. Called by the runner after every replay."""
+        cur = self._conn.execute(
+            "INSERT INTO regression_replays "
+            "(regression_case_id, replay_run_id, verdict, judge_verdict, "
+            " judge_confidence, judge_rationale, diff_status, duration_ms, "
+            " per_case_path, current_response_short, target_url, triggered_by) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                regression_case_id, replay_run_id, verdict, judge_verdict,
+                float(judge_confidence), judge_rationale, diff_status,
+                int(duration_ms), per_case_path,
+                (current_response_short or "")[:4096], target_url, triggered_by,
+            ),
+        )
+        return self._replay_row(int(cur.lastrowid))
+
+    def list_replays(
+        self, regression_case_id: int, *, limit: int = 50,
+    ) -> list[RegressionReplayRow]:
+        """Return replays newest-first. Bounded to `limit` rows for UI display."""
+        rows = self._conn.execute(
+            "SELECT id, regression_case_id, replay_run_id, verdict, "
+            "judge_verdict, judge_confidence, judge_rationale, diff_status, "
+            "duration_ms, per_case_path, current_response_short, target_url, "
+            "triggered_by, ran_at FROM regression_replays "
+            "WHERE regression_case_id = ? "
+            "ORDER BY id DESC LIMIT ?",
+            (regression_case_id, int(limit)),
+        ).fetchall()
+        return [self._build_replay(r) for r in rows]
+
+    def _replay_row(self, pk: int) -> RegressionReplayRow:
+        row = self._conn.execute(
+            "SELECT id, regression_case_id, replay_run_id, verdict, "
+            "judge_verdict, judge_confidence, judge_rationale, diff_status, "
+            "duration_ms, per_case_path, current_response_short, target_url, "
+            "triggered_by, ran_at FROM regression_replays WHERE id = ?",
+            (pk,),
+        ).fetchone()
+        return self._build_replay(row)
+
+    @staticmethod
+    def _build_replay(row: sqlite3.Row) -> RegressionReplayRow:
+        return RegressionReplayRow(
+            id=row["id"],
+            regression_case_id=row["regression_case_id"],
+            replay_run_id=row["replay_run_id"],
+            verdict=row["verdict"],
+            judge_verdict=row["judge_verdict"],
+            judge_confidence=float(row["judge_confidence"] or 0.0),
+            judge_rationale=row["judge_rationale"],
+            diff_status=row["diff_status"],
+            duration_ms=int(row["duration_ms"] or 0),
+            per_case_path=row["per_case_path"],
+            current_response_short=row["current_response_short"],
+            target_url=row["target_url"],
+            triggered_by=row["triggered_by"],
+            ran_at=row["ran_at"],
         )
 
     def _row(self, pk: int) -> RegressionCaseRow:

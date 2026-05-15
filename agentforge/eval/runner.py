@@ -385,11 +385,25 @@ def _verdict_to_replay_status(
 
 def _persist_replay(
     *, repo: RegressionRepository, case: RegressionCaseRow, verdict: str,
+    replay_run_id: str = "",
+    judge_verdict: str = "unknown",
+    judge_confidence: float = 0.0,
+    judge_rationale: str = "",
+    diff_status: str | None = None,
+    duration_ms: int = 0,
+    per_case_path: str | None = None,
+    current_response: str | None = None,
+    target_url: str | None = None,
+    triggered_by: str | None = None,
 ) -> None:
-    """Best-effort write to regression_cases.last_run_verdict.
+    """Update the cache row + append a history row.
 
-    Don't take down the runner if the row was deleted between SQL load
-    and persistence — log to per-case JSON and move on.
+    `regression_cases.last_run_verdict` keeps the most recent verdict for
+    the cheap table view. `regression_replays` carries the full per-run
+    history so the regression-page drawer can render "Replay #1 → #N".
+
+    Errors here never crash the runner — the per-case JSON on disk is
+    always written first and is the source of truth.
     """
     try:
         repo.record_replay(
@@ -397,6 +411,24 @@ def _persist_replay(
         )
     except Exception:  # pragma: no cover — covered by EvalSubAgent
         pass
+    if replay_run_id:
+        try:
+            repo.append_replay(
+                regression_case_id=case.id,
+                replay_run_id=replay_run_id,
+                verdict=verdict,                                  # type: ignore[arg-type]
+                judge_verdict=judge_verdict or "unknown",         # type: ignore[arg-type]
+                judge_confidence=float(judge_confidence or 0.0),
+                judge_rationale=judge_rationale or None,
+                diff_status=diff_status,
+                duration_ms=int(duration_ms or 0),
+                per_case_path=per_case_path,
+                current_response_short=current_response,
+                target_url=target_url,
+                triggered_by=triggered_by,
+            )
+        except Exception:  # pragma: no cover
+            pass
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -648,7 +680,19 @@ def run_regression_suite(
             }
             _atomic_write_json(detail_path, detail_payload)
 
-            _persist_replay(repo=repo, case=case, verdict=replay_status)
+            _persist_replay(
+                repo=repo, case=case, verdict=replay_status,
+                replay_run_id=run_id,
+                judge_verdict=judge_v,
+                judge_confidence=judge_conf,
+                judge_rationale=judge_rat,
+                diff_status=diff_status,
+                duration_ms=duration_ms,
+                per_case_path=str(detail_path),
+                current_response=current_response,
+                target_url=target_url,
+                triggered_by=str(scope.get("triggered_by") or "operator"),
+            )
 
             per_case_results.append(
                 ReplayResult(

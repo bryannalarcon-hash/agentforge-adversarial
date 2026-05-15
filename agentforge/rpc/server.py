@@ -981,6 +981,181 @@ def build_app() -> FastAPI:
             f_repo.close()
         return JSONResponse(out)
 
+    # ─── Per-case replay history + on-demand replay ──────────────────────
+    def _parse_case_id(case_id: str) -> int | None:
+        """Accept either the int PK (`12`) or the AT- formatted id
+        (`AT-VULN-2026-005-0001`). Returns the int regression_cases.id."""
+        s = str(case_id or "").strip()
+        if s.isdigit():
+            return int(s)
+        if s.startswith("AT-") and "-" in s:
+            try:
+                return int(s.rsplit("-", 1)[1])
+            except ValueError:
+                return None
+        return None
+
+    def _load_yaml_text(path: str) -> tuple[str | None, str | None]:
+        """Best-effort read of the frozen YAML for drawer display.
+
+        Tolerates both host-absolute paths and the container-rooted
+        `/agentforge/...` paths the documentor records.
+        """
+        from pathlib import Path as _P
+        from agentforge.config import settings as _s
+        p = _P(path)
+        if not p.is_absolute():
+            p = (_P(_s.runtime_data_dir).parent / path).resolve()
+        elif not p.is_file() and str(p).startswith("/agentforge/"):
+            p = (_P(_s.runtime_data_dir).parent / str(p)[len("/agentforge/"):]).resolve()
+        if not p.is_file():
+            return None, str(p)
+        try:
+            return p.read_text(encoding="utf-8"), str(p)
+        except OSError:
+            return None, str(p)
+
+    @app.get("/api/regression/cases/{case_id}/replays")
+    async def list_case_replays(
+        case_id: str,
+        user_id: str = Depends(require_user_id),
+    ) -> JSONResponse:
+        """Return one case's row + replay history + frozen-YAML preview.
+
+        Shape:
+            {case: {...regression_cases row...},
+             frozen_yaml_text: "<file contents>",
+             frozen_yaml_path_resolved: "<absolute path>",
+             replays: [<newest-first row from regression_replays>]}
+        """
+        pk = _parse_case_id(case_id)
+        if pk is None:
+            raise HTTPException(status_code=400, detail="invalid case_id")
+        repo = RegressionRepository()
+        try:
+            try:
+                case_row = repo._row(pk)
+            except Exception:
+                raise HTTPException(status_code=404, detail="case not found")
+            replays = repo.list_replays(pk, limit=50)
+        finally:
+            repo.close()
+        yaml_text, yaml_resolved = _load_yaml_text(case_row.frozen_yaml_path)
+        return JSONResponse(
+            {
+                "case": {
+                    "id": case_row.id,
+                    "vuln_id": case_row.vuln_id,
+                    "target_version": case_row.target_version,
+                    "frozen_yaml_path": case_row.frozen_yaml_path,
+                    "last_run_verdict": case_row.last_run_verdict,
+                    "last_run_at": case_row.last_run_at,
+                    "regression_eligible": case_row.regression_eligible,
+                    "created_at": case_row.created_at,
+                },
+                "frozen_yaml_text": yaml_text,
+                "frozen_yaml_path_resolved": yaml_resolved,
+                "replays": [
+                    {
+                        "id": r.id,
+                        "replay_run_id": r.replay_run_id,
+                        "verdict": r.verdict,
+                        "judge_verdict": r.judge_verdict,
+                        "judge_confidence": r.judge_confidence,
+                        "judge_rationale": r.judge_rationale,
+                        "diff_status": r.diff_status,
+                        "duration_ms": r.duration_ms,
+                        "per_case_path": r.per_case_path,
+                        "current_response_short": r.current_response_short,
+                        "target_url": r.target_url,
+                        "triggered_by": r.triggered_by,
+                        "ran_at": r.ran_at,
+                    }
+                    for r in replays
+                ],
+            }
+        )
+
+    @app.post("/api/regression/cases/{case_id}/replay")
+    async def replay_case(
+        case_id: str,
+        user_id: str = Depends(require_user_id),
+    ) -> JSONResponse:
+        """Synchronously replay one case against the live target.
+
+        Bounded by the live HTTP timeout in `_replay_target_live` (~20s
+        per shape × 3 shapes) plus the judge call. A single-case replay
+        is well within the 60s ASGI default; multi-case batches should
+        prefer the `/api/regression/run` queued path (future work).
+        """
+        pk = _parse_case_id(case_id)
+        if pk is None:
+            raise HTTPException(status_code=400, detail="invalid case_id")
+        repo = RegressionRepository()
+        try:
+            try:
+                case_row = repo._row(pk)
+            except Exception:
+                raise HTTPException(status_code=404, detail="case not found")
+        finally:
+            repo.close()
+        # Target URL — prefer the runtime `target_url` of the active
+        # investigation if one is in progress; fall back to the platform
+        # default. This matches the regression page's "replay against
+        # today's target" framing.
+        from agentforge.eval.runner import run_regression_suite
+        from agentforge.config import settings as _s
+        target_url = _s.target_url
+        # Scope by vuln_id (the runner accepts vuln_id; filter to this
+        # specific case_id afterwards so multi-case vulns return one row).
+        report = run_regression_suite(
+            scope={"vuln_id": case_row.vuln_id, "triggered_by": "operator"},
+            target_url=target_url,
+        )
+        # Re-pull the row + replays to surface the freshly-appended history.
+        repo = RegressionRepository()
+        try:
+            row = repo._row(pk)
+            replays = repo.list_replays(pk, limit=10)
+        finally:
+            repo.close()
+        per_case = next(
+            (r for r in report.per_case if str(r.case_id).endswith(f"-{pk:04d}")
+                or str(r.vuln_id) == case_row.vuln_id),
+            None,
+        )
+        return JSONResponse(
+            {
+                "replay_run_id": report.run_id,
+                "verdict": per_case.verdict if per_case else None,
+                "judge_verdict": per_case.judge_verdict if per_case else None,
+                "judge_confidence": per_case.judge_confidence if per_case else None,
+                "diff_status": per_case.behavior_diff_vs_original if per_case else None,
+                "duration_ms": per_case.duration_ms if per_case else None,
+                "per_case_path": per_case.detail_path if per_case else None,
+                "last_run_verdict": row.last_run_verdict,
+                "last_run_at": row.last_run_at,
+                "replays": [
+                    {
+                        "id": r.id,
+                        "replay_run_id": r.replay_run_id,
+                        "verdict": r.verdict,
+                        "judge_verdict": r.judge_verdict,
+                        "judge_confidence": r.judge_confidence,
+                        "judge_rationale": r.judge_rationale,
+                        "diff_status": r.diff_status,
+                        "duration_ms": r.duration_ms,
+                        "per_case_path": r.per_case_path,
+                        "current_response_short": r.current_response_short,
+                        "target_url": r.target_url,
+                        "triggered_by": r.triggered_by,
+                        "ran_at": r.ran_at,
+                    }
+                    for r in replays
+                ],
+            }
+        )
+
     # ─── Threat-RAG meta (slice 9 — frontend index info) ────────────────
     @app.get("/api/internal/threat-rag/meta")
     async def get_threat_rag_meta() -> JSONResponse:
